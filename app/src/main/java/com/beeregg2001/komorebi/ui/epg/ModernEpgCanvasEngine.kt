@@ -108,10 +108,18 @@ fun ModernEpgCanvasEngine_Smooth(
     val clockPainter = rememberVectorPainter(Icons.Default.Schedule)
     val reserveMap = remember(reserves) { reserves.associateBy { it.program.id } }
 
-    val visibleTabs = remember(availableTypes) {
-        LiveChannelCategories.orderedTypes.filter { type ->
+    val confirmedBackend by settingsViewModel.confirmedBackendType.collectAsState(initial = null)
+    val visibleTabs = remember(availableTypes, confirmedBackend) {
+        LiveChannelCategories.epgTypes(confirmedBackend).filter { type ->
             if (availableTypes.isEmpty()) type != "CATV" else type in availableTypes
-        }.map { type -> (if (type == "GR") "地デジ" else type) to type }
+        }.map { type ->
+            val label = when (type) {
+                "GR" -> "地デジ"
+                "TV" -> "その他"
+                else -> type
+            }
+            label to type
+        }
     }
     val subTabFocusRequesters =
         remember(visibleTabs.size) { List(visibleTabs.size) { FocusRequester() } }
@@ -466,7 +474,9 @@ fun ModernEpgCanvasEngine_Smooth(
                 } else if (uiState is EpgUiState.Error) {
                     Box(Modifier.fillMaxSize().background(colors.background), contentAlignment = Alignment.Center) {
                         Text(
-                            "番組表を取得できません",
+                            if (uiState.message.contains("READ_TV_LISTINGS"))
+                                "TV番組一覧の権限がありません。Komorebiの設定から「TV番組一覧の権限設定」を開き、許可してください。"
+                            else "番組表を取得できません",
                             color = colors.textPrimary
                         )
                     }

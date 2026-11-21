@@ -25,10 +25,11 @@ class AiFocusTicketManager {
     }
 }
 
-/** 既存ネットワークバックエンドのホームタブを一か所で生成する。 */
+/** 親子画面で同一タブ番号を使うための単一の生成規則。 */
 fun visibleHomeTabs(backendType: String, hasBaseballTeams: Boolean): List<String> {
     val base = listOf("ホーム", "ライブ", "ビデオ", "番組表", "録画予約")
-    return if (hasBaseballTeams) base + "プロ野球" else base
+    val supported = if (backendType == "TIF") base.filterNot { it == "録画予約" } else base
+    return if (hasBaseballTeams) supported + "プロ野球" else supported
 }
 
 /**
