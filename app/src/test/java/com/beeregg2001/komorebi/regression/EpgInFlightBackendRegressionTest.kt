@@ -120,6 +120,107 @@ class EpgInFlightBackendRegressionTest {
         }
     }
     @Test
+    fun firstBackendAResponseAfterAtoBtoAAndNewAStreamMustNotOverwriteNewA() = runBlocking {
+        val backend = MutableStateFlow("KONOMITV")
+        val settings = Mockito.mock(SettingsRepository::class.java)
+        Mockito.`when`(settings.backendType).thenReturn(backend)
+        val provider = Mockito.mock(DtvProviderProxy::class.java)
+        val dao = Mockito.mock(EpgCacheDao::class.java)
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val path = File(context.cacheDir, "epg_cache_KONOMITV_GR.json.gz")
+        path.delete()
+        val oldEntered = CountDownLatch(1)
+        val releaseOld = CountDownLatch(1)
+        val callCount = java.util.concurrent.atomic.AtomicInteger()
+        val old = listOf(epgFixture("old-a", "Obsolete first A", start))
+        val fresh = listOf(epgFixture("new-a", "Current second A", start))
+        Mockito.doAnswer {
+            if (callCount.incrementAndGet() == 1) {
+                oldEntered.countDown()
+                check(releaseOld.await(15, TimeUnit.SECONDS))
+                old
+            } else fresh
+        }.`when`(provider).getEpgProgramsForBackend(
+            "KONOMITV", start.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME),
+            end.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME), "GR"
+        )
+        val repo = EpgRepository(context, provider, dao, Gson(), settings)
+        try {
+            val obsolete = async(Dispatchers.IO) {
+                repo.getEpgDataStream(start, end, "GR").toList()
+            }
+            assertTrue(oldEntered.await(15, TimeUnit.SECONDS))
+            backend.value = "EDCB"
+            backend.value = "KONOMITV"
+            val current = repo.getEpgDataStream(start, end, "GR").toList()
+            assertEquals(fresh, current.last().getOrThrow())
+            releaseOld.countDown()
+            val oldOutputs = withTimeout(15_000L) { obsolete.await() }
+            assertTrue("obsolete first A must not be emitted after owner epoch changed",
+                oldOutputs.none { it.getOrNull() == old })
+            assertEquals("new A's memory entry must survive late old A response",
+                fresh, memoryCache(repo)["KONOMITV_GR"])
+        } finally {
+            releaseOld.countDown()
+            path.delete()
+        }
+    }
+
+    @Test
+    fun firstBackendAPrefetchAfterAtoBtoAAndNewAPrefetchMustNotOverwriteNewA() = runBlocking {
+        val backend = MutableStateFlow("KONOMITV")
+        val settings = Mockito.mock(SettingsRepository::class.java)
+        Mockito.`when`(settings.backendType).thenReturn(backend)
+        val provider = Mockito.mock(DtvProviderProxy::class.java)
+        val dao = Mockito.mock(EpgCacheDao::class.java)
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val path = File(context.cacheDir, "epg_cache_KONOMITV_GR.json.gz")
+        path.delete()
+        val oldEntered = CountDownLatch(1)
+        val releaseOld = CountDownLatch(1)
+        val callCount = java.util.concurrent.atomic.AtomicInteger()
+        val old = listOf(epgFixture("old-prefetch", "Obsolete prefetch A", start))
+        val fresh = listOf(epgFixture("fresh-prefetch", "Current prefetch A", start))
+        Mockito.doAnswer {
+            if (callCount.incrementAndGet() == 1) {
+                oldEntered.countDown()
+                check(releaseOld.await(15, TimeUnit.SECONDS))
+                old
+            } else fresh
+        }.`when`(provider).getEpgProgramsForBackend(
+            "KONOMITV", start.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME),
+            end.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME), "GR"
+        )
+        val repo = EpgRepository(context, provider, dao, Gson(), settings)
+        try {
+            val obsolete = async(Dispatchers.IO) {
+                repo.fetchAndCacheEpgDataSilently(start, end, "GR")
+            }
+            assertTrue(oldEntered.await(15, TimeUnit.SECONDS))
+            backend.value = "EDCB"
+            backend.value = "KONOMITV"
+            repo.fetchAndCacheEpgDataSilently(start, end, "GR")
+            assertEquals(fresh, memoryCache(repo)["KONOMITV_GR"])
+            releaseOld.countDown()
+            withTimeout(15_000L) { obsolete.await() }
+            assertEquals(fresh, memoryCache(repo)["KONOMITV_GR"])
+            assertTrue("cache file must exist after successful second A write", path.isFile)
+            val text = java.util.zip.GZIPInputStream(path.inputStream())
+                .bufferedReader().use { it.readText() }
+            assertEquals(Gson().toJsonTree(fresh),
+                com.google.gson.JsonParser.parseString(text))
+            Mockito.verify(dao, Mockito.times(1)).insertOrUpdate(
+                Mockito.argThat<EpgCacheEntity> {
+                    it.channelType == "KONOMITV_GR" && it.dataJson == "FILE_BASED"
+                } ?: EpgCacheEntity("", "", 0L)
+            )
+        } finally {
+            releaseOld.countDown()
+            path.delete()
+        }
+    }
+
+    @Test
     fun unchangedBackendPublishesAndCachesItsOwnStreamResult() = runBlocking {
         val f = fixture()
         try {
