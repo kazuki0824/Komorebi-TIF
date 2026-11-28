@@ -18,6 +18,15 @@ import com.beeregg2001.komorebi.data.local.entity.WatchHistoryEntity
 import com.beeregg2001.komorebi.data.model.RecordedVideo
 import kotlinx.coroutines.async
 import com.beeregg2001.komorebi.data.model.RecordedProgram
+import com.beeregg2001.komorebi.data.repository.DtvProviderProxy
+import com.beeregg2001.komorebi.data.repository.KonomiRepository
+import com.beeregg2001.komorebi.data.repository.edcb.EdcbEpgRepository
+import com.beeregg2001.komorebi.data.repository.edcb.EdcbLiveRepository
+import com.beeregg2001.komorebi.data.repository.edcb.EdcbRecordRepository
+import com.beeregg2001.komorebi.data.repository.edcb.EdcbReserveRepository
+import com.beeregg2001.komorebi.data.repository.epgstation.EpgStationEpgRepository
+import com.beeregg2001.komorebi.data.repository.epgstation.EpgStationLiveRepository
+import com.beeregg2001.komorebi.data.repository.epgstation.EpgStationReserveRepository
 import com.beeregg2001.komorebi.data.repository.LiveProvider
 import com.beeregg2001.komorebi.data.repository.RecordProvider
 import com.beeregg2001.komorebi.data.repository.ReserveProvider
@@ -298,6 +307,51 @@ class RecordViewModelRegressionTest {
         Mockito.doReturn(remoteProgram(999)).`when`(provider).getRecordedProgram(55)
         assertNull(viewModel.getResumableHistoryProgram(55, "KONOMITV"))
         assertTrue(viewModel.historyResumeError.value.orEmpty().contains("録画詳細"))
+    }
+
+    @Test
+    fun oldHistoryLookupMustNotRouteSameIdToNewBackendThroughRealProxy() = runBlocking {
+        val konomi = Mockito.mock(KonomiRepository::class.java)
+        val edcb = Mockito.mock(EdcbRecordRepository::class.java)
+        val actualProxy = DtvProviderProxy(
+            selectedSettings, konomi,
+            Mockito.mock(EpgStationLiveRepository::class.java), seriesProvider,
+            Mockito.mock(EpgStationReserveRepository::class.java),
+            Mockito.mock(EpgStationEpgRepository::class.java),
+            Mockito.mock(EdcbLiveRepository::class.java), edcb,
+            Mockito.mock(EdcbReserveRepository::class.java),
+            Mockito.mock(EdcbEpgRepository::class.java)
+        )
+        val actualVm = RecordViewModel(
+            actualProxy, actualProxy, seriesProvider, actualProxy,
+            historyRepo, selectedSettings, sync, programDaoUnderTest,
+            ApplicationProvider.getApplicationContext<Context>()
+        )
+        val historyStarted = CountDownLatch(1)
+        val releaseHistory = CountDownLatch(1)
+        Mockito.doAnswer {
+            historyStarted.countDown()
+            check(releaseHistory.await(15, TimeUnit.SECONDS))
+            historyEntry(55)
+        }.`when`(historyRepo).getHistoryEntityById(55, "KONOMITV")
+        // Both servers can contain recording 55, so checking ID equality
+        // alone cannot detect a mistaken request to the new backend.
+        Mockito.doReturn(remoteProgram(55)).`when`(edcb).getRecordedProgram(55)
+        try {
+            val pending = async(Dispatchers.IO) {
+                actualVm.getResumableHistoryProgram(55, "KONOMITV")
+            }
+            assertTrue(historyStarted.await(15, TimeUnit.SECONDS))
+            ownerBackend.value = "EDCB"
+            ownerGeneration.value++
+            releaseHistory.countDown()
+            assertNull(withTimeout(15_000L) { pending.await() })
+            Mockito.verify(edcb, Mockito.never()).getRecordedProgram(55)
+            Mockito.verify(konomi, Mockito.never()).getRecordedProgram(55)
+        } finally {
+            releaseHistory.countDown()
+            actualVm.viewModelScope.cancel()
+        }
     }
 
     @Test
