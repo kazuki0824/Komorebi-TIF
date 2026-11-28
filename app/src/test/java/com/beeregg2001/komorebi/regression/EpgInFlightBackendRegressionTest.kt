@@ -174,21 +174,32 @@ class EpgInFlightBackendRegressionTest {
             // Detached asynchronous cache writing has no Job exposed by the
             // production API. Verify the observable final DB marker count,
             // then inspect the concrete compressed data after this boundary.
-            Mockito.verify(dao, Mockito.after(500L).times(1)).insertOrUpdate(
+            // Observe the asynchronous save boundary before inspecting ALL
+            // independent outcomes; a marker mismatch must not skip the GZIP
+            // and memory checks. The old flow has already returned.
+            Mockito.verify(dao, Mockito.after(500L).atLeastOnce()).insertOrUpdate(
                 Mockito.argThat<EpgCacheEntity> {
                     it.channelType == "KONOMITV_GR" && it.dataJson == "FILE_BASED"
                 } ?: EpgCacheEntity("", "", 0L)
             )
-            assertTrue("new A cache GZIP must exist", path.isFile)
-            val json = java.util.zip.GZIPInputStream(path.inputStream())
-                .bufferedReader().use { it.readText() }
-            assertEquals("late old A must not replace the compressed new A payload",
-                Gson().toJsonTree(fresh),
-                Gson().fromJson(json, com.google.gson.JsonElement::class.java))
-            assertEquals("new A's memory entry must survive late old A response",
-                fresh, memoryCache(repo)["KONOMITV_GR"])
-            assertTrue("obsolete first A must not be emitted after owner epoch changed",
-                oldOutputs.none { it.getOrNull() == old })
+            val markerCount = Mockito.mockingDetails(dao).invocations.count {
+                it.method.name == "insertOrUpdate" &&
+                    (it.arguments.firstOrNull() as? EpgCacheEntity)?.channelType == "KONOMITV_GR"
+            }
+            val stored = if (path.isFile) {
+                val json = java.util.zip.GZIPInputStream(path.inputStream())
+                    .bufferedReader().use { it.readText() }
+                Gson().fromJson(json, com.google.gson.JsonElement::class.java)
+            } else null
+            val diskIsFresh = stored == Gson().toJsonTree(fresh)
+            val memoryIsFresh = memoryCache(repo)["KONOMITV_GR"] == fresh
+            val obsoleteRejected = oldOutputs.none { it.getOrNull() == old }
+            assertTrue(
+                "old A must not overwrite Flow, memory, GZIP or Room marker " +
+                    "(oldEmissionRejected=$obsoleteRejected, memoryFresh=$memoryIsFresh, " +
+                    "gzipFresh=$diskIsFresh, markerWrites=$markerCount)",
+                obsoleteRejected && memoryIsFresh && diskIsFresh && markerCount == 1
+            )
         } finally {
             releaseOld.countDown()
             observer.cancel()
@@ -239,16 +250,21 @@ class EpgInFlightBackendRegressionTest {
             assertEquals(fresh, memoryCache(repo)["KONOMITV_GR"])
             releaseOld.countDown()
             withTimeout(15_000L) { obsolete.await() }
-            assertEquals(fresh, memoryCache(repo)["KONOMITV_GR"])
-            assertTrue("cache file must exist after successful second A write", path.isFile)
-            val text = java.util.zip.GZIPInputStream(path.inputStream())
-                .bufferedReader().use { it.readText() }
-            assertEquals(Gson().toJsonTree(fresh),
-                Gson().fromJson(text, com.google.gson.JsonElement::class.java))
-            Mockito.verify(dao, Mockito.times(1)).insertOrUpdate(
-                Mockito.argThat<EpgCacheEntity> {
-                    it.channelType == "KONOMITV_GR" && it.dataJson == "FILE_BASED"
-                } ?: EpgCacheEntity("", "", 0L)
+            val memoryIsFresh = memoryCache(repo)["KONOMITV_GR"] == fresh
+            val stored = if (path.isFile) {
+                val json = java.util.zip.GZIPInputStream(path.inputStream())
+                    .bufferedReader().use { it.readText() }
+                Gson().fromJson(json, com.google.gson.JsonElement::class.java)
+            } else null
+            val diskIsFresh = stored == Gson().toJsonTree(fresh)
+            val markerCount = Mockito.mockingDetails(dao).invocations.count {
+                it.method.name == "insertOrUpdate" &&
+                    (it.arguments.firstOrNull() as? EpgCacheEntity)?.channelType == "KONOMITV_GR"
+            }
+            assertTrue(
+                "late A prefetch must preserve new A memory, GZIP and marker " +
+                    "(memoryFresh=$memoryIsFresh, gzipFresh=$diskIsFresh, markerWrites=$markerCount)",
+                memoryIsFresh && diskIsFresh && markerCount == 1
             )
         } finally {
             releaseOld.countDown()
