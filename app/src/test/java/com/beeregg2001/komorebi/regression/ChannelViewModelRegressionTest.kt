@@ -14,6 +14,7 @@ import com.beeregg2001.komorebi.viewmodel.ChannelViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -692,6 +693,15 @@ class ChannelViewModelRegressionTest {
             val replacementJob = progressField.get(vm) as Job
             assertNotSame(oldProgressJob, replacementJob)
             assertTrue(replacementJob.isActive)
+            // Cancel ONLY channel-list polling, not the progress updater:
+            // subsequent newProgram getter calls can then originate only
+            // from the production progress-update Job, not a fetch/rebuild.
+            val pollingField = ChannelViewModel::class.java.getDeclaredField("pollingJob")
+                .apply { isAccessible = true }
+            (pollingField.get(vm) as? Job)?.cancelAndJoin()
+            withTimeout(10_000L) { fetchJob(vm).join() }
+            assertTrue("progress updater must remain active after polling stops",
+                replacementJob.isActive)
             // Separate the initial build's parsing from the subsequent
             // periodic update. Any read below is therefore from the new tick.
             Mockito.clearInvocations(newProgram)
