@@ -310,7 +310,7 @@ class RecordViewModelRegressionTest {
     }
 
     @Test
-    fun oldHistoryLookupMustNotRouteSameIdToNewBackendThroughRealProxy() = runBlocking {
+    fun oldHistoryLookupMustNotRouteSameIdToNewBackendThroughRealProxy(): Unit = runBlocking {
         val konomi = Mockito.mock(KonomiRepository::class.java)
         val edcb = Mockito.mock(EdcbRecordRepository::class.java)
         val actualProxy = DtvProviderProxy(
