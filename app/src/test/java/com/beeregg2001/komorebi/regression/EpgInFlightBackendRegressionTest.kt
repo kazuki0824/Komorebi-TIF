@@ -132,6 +132,17 @@ class EpgInFlightBackendRegressionTest {
         val oldEntered = CountDownLatch(1)
         val releaseOld = CountDownLatch(1)
         val callCount = java.util.concurrent.atomic.AtomicInteger()
+        val sawBackendB = CountDownLatch(1)
+        val markerForNewA = CountDownLatch(1)
+        Mockito.doAnswer {
+            markerForNewA.countDown()
+            null
+        }.`when`(dao).insertOrUpdate(
+            Mockito.any(EpgCacheEntity::class.java) ?: EpgCacheEntity("", "", 0L)
+        )
+        val observer = launch(Dispatchers.Default) {
+            backend.collect { if (it == "EDCB") sawBackendB.countDown() }
+        }
         val old = listOf(epgFixture("old-a", "Obsolete first A", start))
         val fresh = listOf(epgFixture("new-a", "Current second A", start))
         Mockito.doAnswer {
@@ -151,17 +162,36 @@ class EpgInFlightBackendRegressionTest {
             }
             assertTrue(oldEntered.await(15, TimeUnit.SECONDS))
             backend.value = "EDCB"
+            assertTrue("intermediate B must actually be observed before selecting A again",
+                sawBackendB.await(15, TimeUnit.SECONDS))
             backend.value = "KONOMITV"
             val current = repo.getEpgDataStream(start, end, "GR").toList()
             assertEquals(fresh, current.last().getOrThrow())
+            assertTrue("new A must finish its asynchronous GZIP + marker write before old A resumes",
+                markerForNewA.await(15, TimeUnit.SECONDS))
             releaseOld.countDown()
             val oldOutputs = withTimeout(15_000L) { obsolete.await() }
-            assertTrue("obsolete first A must not be emitted after owner epoch changed",
-                oldOutputs.none { it.getOrNull() == old })
+            // Detached asynchronous cache writing has no Job exposed by the
+            // production API. Verify the observable final DB marker count,
+            // then inspect the concrete compressed data after this boundary.
+            Mockito.verify(dao, Mockito.after(500L).times(1)).insertOrUpdate(
+                Mockito.argThat<EpgCacheEntity> {
+                    it.channelType == "KONOMITV_GR" && it.dataJson == "FILE_BASED"
+                } ?: EpgCacheEntity("", "", 0L)
+            )
+            assertTrue("new A cache GZIP must exist", path.isFile)
+            val json = java.util.zip.GZIPInputStream(path.inputStream())
+                .bufferedReader().use { it.readText() }
+            assertEquals("late old A must not replace the compressed new A payload",
+                Gson().toJsonTree(fresh),
+                Gson().fromJson(json, com.google.gson.JsonElement::class.java))
             assertEquals("new A's memory entry must survive late old A response",
                 fresh, memoryCache(repo)["KONOMITV_GR"])
+            assertTrue("obsolete first A must not be emitted after owner epoch changed",
+                oldOutputs.none { it.getOrNull() == old })
         } finally {
             releaseOld.countDown()
+            observer.cancel()
             path.delete()
         }
     }
@@ -179,6 +209,10 @@ class EpgInFlightBackendRegressionTest {
         val oldEntered = CountDownLatch(1)
         val releaseOld = CountDownLatch(1)
         val callCount = java.util.concurrent.atomic.AtomicInteger()
+        val sawBackendB = CountDownLatch(1)
+        val observer = launch(Dispatchers.Default) {
+            backend.collect { if (it == "EDCB") sawBackendB.countDown() }
+        }
         val old = listOf(epgFixture("old-prefetch", "Obsolete prefetch A", start))
         val fresh = listOf(epgFixture("fresh-prefetch", "Current prefetch A", start))
         Mockito.doAnswer {
@@ -198,6 +232,8 @@ class EpgInFlightBackendRegressionTest {
             }
             assertTrue(oldEntered.await(15, TimeUnit.SECONDS))
             backend.value = "EDCB"
+            assertTrue("the intermediate B selection must be observed",
+                sawBackendB.await(15, TimeUnit.SECONDS))
             backend.value = "KONOMITV"
             repo.fetchAndCacheEpgDataSilently(start, end, "GR")
             assertEquals(fresh, memoryCache(repo)["KONOMITV_GR"])
@@ -216,6 +252,7 @@ class EpgInFlightBackendRegressionTest {
             )
         } finally {
             releaseOld.countDown()
+            observer.cancel()
             path.delete()
         }
     }
