@@ -202,10 +202,12 @@ class EpgInFlightBackendRegressionTest {
             // The old request's detached save has either completed (and its
             // parent has no active children) or is explicitly joined here.
             // This guarantees that no old save will run after the file check.
-            oldSaveScope.get()?.let { scope ->
-                val saveJobs = scope.coroutineContext[Job]?.children?.toList() ?: emptyList()
-                withTimeout(15_000L) { saveJobs.joinAll() }
+            val detachedSaveScope = requireNotNull(oldSaveScope.get()) {
+                "The production old-A detached GZIP save Scope was not observed; cannot verify completion"
             }
+            val oldSaveJobs = detachedSaveScope.coroutineContext[Job]?.children?.toList()
+                ?: error("Old-A detached GZIP Scope has no parent Job")
+            withTimeout(15_000L) { oldSaveJobs.joinAll() }
             Mockito.verify(dao, Mockito.atLeastOnce()).insertOrUpdate(
                 Mockito.argThat<EpgCacheEntity> {
                     it.channelType == "KONOMITV_GR" && it.dataJson == "FILE_BASED"
