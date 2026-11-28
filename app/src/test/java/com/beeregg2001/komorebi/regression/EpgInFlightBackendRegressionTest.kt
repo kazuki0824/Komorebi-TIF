@@ -19,6 +19,11 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.asCoroutineDispatcher
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.GZIPOutputStream
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -156,9 +161,29 @@ class EpgInFlightBackendRegressionTest {
             end.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME), "GR"
         )
         val repo = EpgRepository(context, provider, dao, Gson(), settings)
+        // Kotlin's CoroutineScope(Dispatchers.IO).launch in the production
+        // stream creates a DETACHED GZIP Job. Capture its actual parent scope
+        // on the request's own single thread, then join that job before
+        // inspecting the final persisted bytes. No arbitrary sleep oracle.
+        val oldDispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        val oldSaveScope = AtomicReference<kotlinx.coroutines.CoroutineScope?>()
         try {
-            val obsolete = async(Dispatchers.IO) {
-                repo.getEpgDataStream(start, end, "GR").toList()
+            val obsolete = async(oldDispatcher) {
+                @Suppress("UNCHECKED_CAST")
+                val scopeClass = Class.forName("kotlinx.coroutines.CoroutineScopeKt") as Class<Any>
+                Mockito.mockStatic(scopeClass, org.mockito.stubbing.Answer { invocation ->
+                    val value = invocation.callRealMethod()
+                    if (invocation.method.name == "CoroutineScope" &&
+                        value is kotlinx.coroutines.CoroutineScope &&
+                        Thread.currentThread().stackTrace.any {
+                            it.className.contains("EpgRepository")
+                        }) {
+                        oldSaveScope.set(value)
+                    }
+                    value
+                }).use {
+                    repo.getEpgDataStream(start, end, "GR").toList()
+                }
             }
             assertTrue(oldEntered.await(15, TimeUnit.SECONDS))
             backend.value = "EDCB"
@@ -174,10 +199,14 @@ class EpgInFlightBackendRegressionTest {
             // Detached asynchronous cache writing has no Job exposed by the
             // production API. Verify the observable final DB marker count,
             // then inspect the concrete compressed data after this boundary.
-            // Observe the asynchronous save boundary before inspecting ALL
-            // independent outcomes; a marker mismatch must not skip the GZIP
-            // and memory checks. The old flow has already returned.
-            Mockito.verify(dao, Mockito.after(500L).atLeastOnce()).insertOrUpdate(
+            // The old request's detached save has either completed (and its
+            // parent has no active children) or is explicitly joined here.
+            // This guarantees that no old save will run after the file check.
+            oldSaveScope.get()?.let { scope ->
+                val saveJobs = scope.coroutineContext[Job]?.children?.toList() ?: emptyList()
+                withTimeout(15_000L) { saveJobs.joinAll() }
+            }
+            Mockito.verify(dao, Mockito.atLeastOnce()).insertOrUpdate(
                 Mockito.argThat<EpgCacheEntity> {
                     it.channelType == "KONOMITV_GR" && it.dataJson == "FILE_BASED"
                 } ?: EpgCacheEntity("", "", 0L)
@@ -203,6 +232,7 @@ class EpgInFlightBackendRegressionTest {
         } finally {
             releaseOld.countDown()
             observer.cancel()
+            oldDispatcher.close()
             path.delete()
         }
     }
