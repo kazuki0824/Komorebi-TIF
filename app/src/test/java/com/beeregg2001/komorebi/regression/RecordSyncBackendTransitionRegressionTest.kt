@@ -10,6 +10,10 @@ import com.beeregg2001.komorebi.data.local.entity.RecordedProgramEntity
 import com.beeregg2001.komorebi.data.local.entity.SyncMetaEntity
 import com.beeregg2001.komorebi.data.local.entity.WatchHistoryEntity
 import com.beeregg2001.komorebi.data.repository.RecordProvider
+import com.beeregg2001.komorebi.data.model.RecordedApiResponse
+import com.beeregg2001.komorebi.data.model.RecordedProgram
+import com.beeregg2001.komorebi.data.model.RecordedVideo
+import kotlinx.coroutines.flow.first
 import com.beeregg2001.komorebi.data.sync.RecordSyncEngine
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -202,6 +206,112 @@ class RecordSyncBackendTransitionRegressionTest {
                 .getBoolean("pending", false)
         )
         assertFalse(secondaryEngine.recordCacheReady.value)
+    }
+
+    @Test
+    fun realDataStoreCommitThenRoomFailureRemainsUnreadyAfterFileDatabaseReopen() = runBlocking {
+        val name = "pr6_backend_partial_commit.db"
+        context.deleteDatabase(name)
+        val settings = SettingsRepository(context)
+        settings.saveString(SettingsRepository.BACKEND_TYPE, "KONOMITV")
+        val fileDb = Room.databaseBuilder(context, AppDatabase::class.java, name)
+            .allowMainThreadQueries().build()
+        var currentDb: AppDatabase? = fileDb
+        var firstEngine: RecordSyncEngine? = null
+        var reopenedEngine: RecordSyncEngine? = null
+        try {
+            fileDb.recordedProgramDao().upsertAll(listOf(
+                RecordedProgramEntity(
+                    id = 19, title = "old A cached recording",
+                    startTime = "2030-01-01T00:00:00+09:00",
+                    endTime = "2030-01-01T01:00:00+09:00",
+                    videoDuration = 3600.0, hasKeyFrames = true, isRecording = false,
+                    playbackPosition = 0.0, channelId = null, channelType = null,
+                    channelName = null, genres = null
+                )
+            ))
+            fileDb.syncMetaDao().upsert(SyncMetaEntity(1, 0, 222L, true))
+            val prefs = context.getSharedPreferences("record_cache_backend_owner", Context.MODE_PRIVATE)
+            assertTrue(prefs.edit().putString("backend", "KONOMITV")
+                .putBoolean("pending", false).commit())
+            val upstream = Mockito.mock(RecordProvider::class.java)
+            firstEngine = RecordSyncEngine(upstream, fileDb, settings,
+                fileDb.aiSeriesDictionaryDao(), context)
+            val initialized = RecordSyncEngine::class.java
+                .getDeclaredField("ownerInitialized").apply { isAccessible = true }
+            withTimeout(10_000L) {
+                (initialized.get(firstEngine) as CompletableDeferred<*>).await()
+            }
+            assertTrue(firstEngine.recordCacheReady.value)
+
+            // DataStore commits B successfully; the real Room SQL operation
+            // then fails INSIDE withTransaction, rolling back the prior clear.
+            val failure = runCatching {
+                firstEngine.switchBackend {
+                    settings.saveString(SettingsRepository.BACKEND_TYPE, "EDCB")
+                    fileDb.openHelper.writableDatabase.execSQL(
+                        "INSERT INTO sync_meta(nonexistent_column) VALUES (1)"
+                    )
+                }
+            }.exceptionOrNull()
+            assertNotNull("real Room transaction must fail after DataStore commits", failure)
+            assertEquals("EDCB", settings.backendType.first())
+            assertEquals(listOf(19), fileDb.recordedProgramDao().getAllIds())
+            assertTrue(prefs.getBoolean("pending", false))
+            assertFalse(firstEngine.recordCacheReady.value)
+
+            val scopeField = RecordSyncEngine::class.java
+                .getDeclaredField("engineScope").apply { isAccessible = true }
+            (scopeField.get(firstEngine) as CoroutineScope).cancel()
+            fileDb.close()
+            currentDb = null
+
+            val reopened = Room.databaseBuilder(context, AppDatabase::class.java, name)
+                .allowMainThreadQueries().build()
+            currentDb = reopened
+            val fresh = RecordedProgram(
+                id = 55, title = "new B recording", description = "",
+                startTime = "2030-01-01T00:00:00+09:00",
+                endTime = "2030-01-01T01:00:00+09:00",
+                duration = 3600.0, isPartiallyRecorded = false,
+                recordedVideo = RecordedVideo(
+                    id = 55, status = "Recorded", filePath = "new-b.ts",
+                    recordingStartTime = "2030-01-01T00:00:00+09:00",
+                    recordingEndTime = "2030-01-01T01:00:00+09:00",
+                    duration = 3600.0, containerFormat = "ts",
+                    videoCodec = "H264", audioCodec = "AAC"
+                )
+            )
+            Mockito.doAnswer { invocation ->
+                if ((invocation.arguments[0] as Int) == 1)
+                    RecordedApiResponse(1, listOf(fresh))
+                else RecordedApiResponse(1, emptyList())
+            }.`when`(upstream).getRecordedPrograms(Mockito.anyInt(), Mockito.anyInt())
+            reopenedEngine = RecordSyncEngine(upstream, reopened, settings,
+                reopened.aiSeriesDictionaryDao(), context)
+            withTimeout(10_000L) {
+                (initialized.get(reopenedEngine) as CompletableDeferred<*>).await()
+            }
+            assertEquals("EDCB", settings.backendType.first())
+            assertFalse("old A row must remain untrusted after process recreation",
+                reopenedEngine.recordCacheReady.value)
+            assertEquals(listOf(19), reopened.recordedProgramDao().getAllIds())
+
+            reopenedEngine.syncAllRecords(forceFullSync = false)
+            assertTrue(reopenedEngine.recordCacheReady.value)
+            assertEquals(listOf(55), reopened.recordedProgramDao().getAllIds())
+            assertEquals("new B recording", reopened.recordedProgramDao().getById(55)?.title)
+            assertEquals("EDCB", prefs.getString("backend", null))
+            assertFalse(prefs.getBoolean("pending", true))
+        } finally {
+            val scopeField = RecordSyncEngine::class.java
+                .getDeclaredField("engineScope").apply { isAccessible = true }
+            firstEngine?.let { (scopeField.get(it) as CoroutineScope).cancel() }
+            reopenedEngine?.let { (scopeField.get(it) as CoroutineScope).cancel() }
+            currentDb?.close()
+            context.deleteDatabase(name)
+            settings.saveString(SettingsRepository.BACKEND_TYPE, "KONOMITV")
+        }
     }
 
     @Test
