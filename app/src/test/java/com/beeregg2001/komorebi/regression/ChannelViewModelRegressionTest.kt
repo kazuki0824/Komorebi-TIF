@@ -656,6 +656,12 @@ class ChannelViewModelRegressionTest {
             endTime = now.plusMinutes(57).toString(), duration = 3600,
             genres = null, videoResolution = null
         ))
+        val newTickEntered = CountDownLatch(1)
+        val newTickActive = AtomicBoolean(false)
+        Mockito.doAnswer {
+            if (newTickActive.get()) newTickEntered.countDown()
+            it.callRealMethod()
+        }.`when`(newProgram).startTime
         val latest = networkChannel("new-row").copy(programPresent = newProgram)
         val backend = MutableStateFlow("KONOMITV")
         val live = Mockito.mock(LiveProvider::class.java)
@@ -689,8 +695,11 @@ class ChannelViewModelRegressionTest {
             // Separate the initial build's parsing from the subsequent
             // periodic update. Any read below is therefore from the new tick.
             Mockito.clearInvocations(newProgram)
-            testDispatcher.scheduler.advanceTimeBy(15_010L)
+            newTickActive.set(true)
+            testDispatcher.scheduler.advanceTimeBy(30_050L)
             testDispatcher.scheduler.runCurrent()
+            assertTrue("new backend progress updater must reach the actual new program getter",
+                newTickEntered.await(15, TimeUnit.SECONDS))
             Mockito.verify(newProgram, Mockito.atLeastOnce()).startTime
             assertEquals("new-row", vm.liveRows.value.single().channels.single().channel.id)
         } finally {
