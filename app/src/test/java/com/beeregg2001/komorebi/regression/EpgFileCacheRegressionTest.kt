@@ -153,6 +153,47 @@ class EpgFileCacheRegressionTest {
     }
 
     @Test
+    fun gzipFileCreationFailureDoesNotWriteSuccessfulMarkerAndRecoversAfterRemoval() = runBlocking {
+        val target = filename("KONOMITV_GR")
+        assertTrue("fixture must use a clean cache path", !target.exists())
+        assertTrue("a directory at the exact GZIP path must prevent FileOutputStream",
+            target.mkdir())
+        try {
+            fetch("KONOMITV")
+            // File creation failed before the Room marker write; the fetched
+            // programs must still be usable from the real repository memory.
+            assertEquals(
+                konomiPrograms.single().programs.single(),
+                repo.searchFuturePrograms(query = "Konomi news").single().program
+            )
+            Mockito.verify(dao, Mockito.never()).insertOrUpdate(
+                Mockito.any(EpgCacheEntity::class.java) ?: EpgCacheEntity("", "", 0L)
+            )
+            assertTrue(target.isDirectory)
+        } finally {
+            assertTrue("remove the injected blocking directory", target.delete())
+        }
+
+        // Use the same backend, a newly constructed repository, and the
+        // previously absent Room marker: a fresh request must write GZIP and
+        // its successful marker after the filesystem obstruction is gone.
+        val settings = Mockito.mock(SettingsRepository::class.java)
+        Mockito.`when`(settings.backendType).thenReturn(backend)
+        val recreated = EpgRepository(context, provider, dao, gson, settings)
+        Mockito.doReturn(konomiPrograms).`when`(provider).getEpgProgramsForBackend(
+            "KONOMITV", start.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME),
+            end.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME), "GR"
+        )
+        recreated.fetchAndCacheEpgDataSilently(start, end, "GR")
+        assertStoredPrograms("KONOMITV_GR", konomiPrograms)
+        Mockito.verify(dao, Mockito.times(1)).insertOrUpdate(
+            Mockito.argThat<EpgCacheEntity> {
+                it.channelType == "KONOMITV_GR" && it.dataJson == "FILE_BASED"
+            } ?: EpgCacheEntity("", "", 0L)
+        )
+    }
+
+    @Test
     fun roomCacheMarkerWriteFailureDoesNotDiscardFetchedPrograms() = runBlocking {
         Mockito.doAnswer { throw SQLiteException("marker insert failed") }
             .`when`(dao).insertOrUpdate(
