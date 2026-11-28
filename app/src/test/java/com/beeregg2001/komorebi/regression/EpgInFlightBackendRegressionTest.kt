@@ -208,7 +208,7 @@ class EpgInFlightBackendRegressionTest {
             val text = java.util.zip.GZIPInputStream(path.inputStream())
                 .bufferedReader().use { it.readText() }
             assertEquals(Gson().toJsonTree(fresh),
-                com.google.gson.JsonParser.parseString(text))
+                Gson().fromJson(text, com.google.gson.JsonElement::class.java))
             Mockito.verify(dao, Mockito.times(1)).insertOrUpdate(
                 Mockito.argThat<EpgCacheEntity> {
                     it.channelType == "KONOMITV_GR" && it.dataJson == "FILE_BASED"
