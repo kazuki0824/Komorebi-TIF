@@ -160,7 +160,7 @@ jobs:
               "MainRootDialogEpochUiRegressionTest": 1,
               "MainRootScreenStateUiRegressionTest": 13,
               "RecordCacheOwnershipRegressionTest": 6,
-              "RecordSyncBackendTransitionRegressionTest": 19,
+              "RecordSyncBackendTransitionRegressionTest": 20,
               "RecordSyncFullSyncOwnerRegressionTest": 20,
               "RecordViewModelRegressionTest": 25,
               "WatchHistoryRepositoryRegressionTest": 10,
