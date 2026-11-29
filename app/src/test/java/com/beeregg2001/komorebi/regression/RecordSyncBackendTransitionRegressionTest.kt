@@ -1,6 +1,8 @@
 package com.beeregg2001.komorebi.regression
 
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.SharedPreferences
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.beeregg2001.komorebi.data.SettingsRepository
@@ -32,6 +34,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.withTimeout
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import com.beeregg2001.komorebi.data.sync.SyncProgress
@@ -108,6 +111,136 @@ class RecordSyncBackendTransitionRegressionTest {
         assertEquals("epg", db.epgCacheDao().getCache("KONOMITV_GR")?.dataJson)
         assertTrue(db.recordedProgramDao().getAllIds().isEmpty())
         assertEquals(false, db.syncMetaDao().getSyncMeta()?.isInitialBuildCompleted)
+    }
+
+    @Test
+    fun failedSwitchPreservesPreexistingPendingOwnershipAcrossEngineRestart() = runBlocking {
+        seedIndependentData()
+        val prefs = context.getSharedPreferences(
+            "record_cache_backend_owner", Context.MODE_PRIVATE
+        )
+        val settings = Mockito.mock(SettingsRepository::class.java)
+        Mockito.`when`(settings.backendType).thenReturn(selectedBackend)
+        val upstream = Mockito.mock(RecordProvider::class.java)
+        val remote = RecordedProgram(
+            id = 55, title = "pending-owner recording", description = "",
+            startTime = "2030-01-01T00:00:00+09:00",
+            endTime = "2030-01-01T01:00:00+09:00",
+            duration = 3600.0, isPartiallyRecorded = false,
+            recordedVideo = RecordedVideo(
+                id = 55, status = "Recorded", filePath = "pending-owner.ts",
+                recordingStartTime = "2030-01-01T00:00:00+09:00",
+                recordingEndTime = "2030-01-01T01:00:00+09:00",
+                duration = 3600.0, containerFormat = "ts",
+                videoCodec = "H264", audioCodec = "AAC"
+            )
+        )
+        Mockito.doAnswer { invocation ->
+            if (invocation.arguments[0] == 1)
+                RecordedApiResponse(1, listOf(remote))
+            else RecordedApiResponse(1, emptyList())
+        }.`when`(upstream).getRecordedPrograms(Mockito.anyInt(), Mockito.anyInt())
+
+        // Fail only the FINAL owner publication commit, after Room has
+        // completed; allow the initial pending=true owner commit to persist.
+        val failFinalOwnerCommit = AtomicBoolean(true)
+        val rejectedFinalCommit = AtomicBoolean(false)
+        val injectedPrefs = object : SharedPreferences by prefs {
+            override fun edit(): SharedPreferences.Editor {
+                val delegate = prefs.edit()
+                var writtenBackend: String? = null
+                var writtenPending: Boolean? = null
+                return object : SharedPreferences.Editor by delegate {
+                    override fun putString(key: String?, value: String?): SharedPreferences.Editor {
+                        if (key == "backend") writtenBackend = value
+                        delegate.putString(key, value)
+                        return this
+                    }
+                    override fun putBoolean(key: String?, value: Boolean): SharedPreferences.Editor {
+                        if (key == "pending") writtenPending = value
+                        delegate.putBoolean(key, value)
+                        return this
+                    }
+                    override fun commit(): Boolean {
+                        if (failFinalOwnerCommit.get() &&
+                            writtenBackend == "KONOMITV" &&
+                            writtenPending == false &&
+                            runBlocking {
+                                db.syncMetaDao().getSyncMeta()?.isInitialBuildCompleted == true
+                            }
+                        ) {
+                            rejectedFinalCommit.set(true)
+                            return false
+                        }
+                        return delegate.commit()
+                    }
+                }
+            }
+        }
+        val injectedContext = object : ContextWrapper(context) {
+            override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences {
+                return if (name == "record_cache_backend_owner") injectedPrefs
+                else super.getSharedPreferences(name, mode)
+            }
+        }
+        val first = RecordSyncEngine(
+            upstream, db, settings, db.aiSeriesDictionaryDao(), injectedContext
+        )
+        var restarted: RecordSyncEngine? = null
+        val initField = RecordSyncEngine::class.java.getDeclaredField("ownerInitialized")
+            .apply { isAccessible = true }
+        val scopeField = RecordSyncEngine::class.java.getDeclaredField("engineScope")
+            .apply { isAccessible = true }
+        try {
+            withTimeout(10_000L) {
+                (initField.get(first) as CompletableDeferred<*>).await()
+            }
+            first.syncAllRecords(forceFullSync = false)
+            assertTrue("final owner publication must be rejected", rejectedFinalCommit.get())
+            assertNotNull("final owner failure must be reported", first.syncProgress.value.error)
+            assertEquals(listOf(55), db.recordedProgramDao().getAllIds())
+            assertTrue(db.syncMetaDao().getSyncMeta()?.isInitialBuildCompleted == true)
+            assertEquals("KONOMITV", prefs.getString("backend", null))
+            assertTrue("the first sync must leave ownership pending",
+                prefs.getBoolean("pending", false))
+            assertFalse(first.recordCacheReady.value)
+
+            // The publication failure is no longer injected; only the
+            // backend-setting callback fails during switchBackend().
+            failFinalOwnerCommit.set(false)
+            val switchFailure = runCatching {
+                first.switchBackend {
+                    throw IllegalStateException("injected backend settings save failure")
+                }
+            }.exceptionOrNull()
+            assertTrue("settings failure must surface", switchFailure is IllegalStateException)
+            assertEquals("KONOMITV", selectedBackend.value)
+            assertTrue(db.syncMetaDao().getSyncMeta()?.isInitialBuildCompleted == true)
+            assertEquals(listOf(55), db.recordedProgramDao().getAllIds())
+            assertFalse("failed switch must not publish in-memory", first.recordCacheReady.value)
+
+            // The prior cache was NEVER ready. Restoring pending=false here
+            // converts an untrusted completed Room cache into trusted data
+            // after process recreation, despite wasReady=false in memory.
+            val pendingAfterFailedSwitch = prefs.getBoolean("pending", false)
+            (scopeField.get(first) as CoroutineScope).cancel()
+            restarted = RecordSyncEngine(
+                upstream, db, settings, db.aiSeriesDictionaryDao(), context
+            )
+            withTimeout(10_000L) {
+                (initField.get(restarted) as CompletableDeferred<*>).await()
+            }
+            assertFalse(
+                "failed switch must preserve the previous untrusted state after restart " +
+                    "(pendingAfterFailedSwitch=$pendingAfterFailedSwitch)",
+                restarted.recordCacheReady.value
+            )
+            assertTrue("rollback must retain preexisting pending=true", pendingAfterFailedSwitch)
+        } finally {
+            failFinalOwnerCommit.set(false)
+            (scopeField.get(first) as CoroutineScope).cancel()
+            restarted?.let { (scopeField.get(it) as CoroutineScope).cancel() }
+        }
     }
 
     @Test
