@@ -103,9 +103,8 @@ class DtvProviderProxy @Inject constructor(
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (backend == TifInput.BACKEND_TYPE) throw e
-            Log.e("DtvProviderProxy", "Error fetching channels. Skipping.", e)
-            ChannelApiResponse()
+            Log.e("DtvProviderProxy", "Error fetching channels.", e)
+            throw e
         }
     }
 
