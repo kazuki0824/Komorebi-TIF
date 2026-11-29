@@ -220,7 +220,7 @@ class RecordSyncFullSyncOwnerRegressionTest {
     }
 
 
-    private fun engineWithFailingOwnerCommit(failAt: Int? = null, rejectFirstOwnerPublication: Boolean = false): RecordSyncEngine {
+    private fun engineWithFailingOwnerCommit(failAt: Int? = null, rejectPublicationAfterRoomCompleted: Boolean = false): RecordSyncEngine {
         val original = prefs()
         val commitCalls = AtomicInteger()
         val intercepted = object : SharedPreferences by original {
@@ -242,9 +242,9 @@ class RecordSyncFullSyncOwnerRegressionTest {
                     override fun commit(): Boolean {
                         val nth = commitCalls.incrementAndGet()
                         if (failAt != null && nth == failAt) return false
-                        if (rejectFirstOwnerPublication &&
+                        if (rejectPublicationAfterRoomCompleted &&
                             writtenBackend == selection.value && writtenPending == false &&
-                            db.syncMetaDao().getSyncMeta()?.isInitialBuildCompleted != true
+                            db.syncMetaDao().getSyncMeta()?.isInitialBuildCompleted == true
                         ) return false
                         return underlying.commit()
                     }
@@ -268,16 +268,18 @@ class RecordSyncFullSyncOwnerRegressionTest {
         assertFalse(sync.recordCacheReady.value)
         assertNotNull(sync.syncProgress.value.error)
         assertEquals(0, db.syncMetaDao().getSyncMeta()?.lastSyncedPage)
-        assertFalse(db.syncMetaDao().getSyncMeta()?.isInitialBuildCompleted == true)
-        assertNull(prefs().getString("backend", null))
+        assertTrue("the final owner commit must fail only after Room completed",
+            db.syncMetaDao().getSyncMeta()?.isInitialBuildCompleted == true)
+        assertEquals("EDCB", prefs().getString("backend", null))
     }
 
     @Test
     fun failurePersistingOwnerImmediatelyBeforePublicationMustRemainUnreadyOnRestart() = runBlocking {
-        // Fail the first attempt to persist the selected backend with pending=false
-        // while Room still records an incomplete build. The predicate names the
-        // publication boundary instead of assuming the second commit is decisive.
-        val sync = engineWithFailingOwnerCommit(rejectFirstOwnerPublication = true)
+        // The earlier owner write is allowed while Room is incomplete.
+        // Reject only the owner/pending=false write AFTER Room committed
+        // isInitialBuildCompleted=true. This is the actual reboot-publication
+        // boundary and may not be selected by an incidental commit count.
+        val sync = engineWithFailingOwnerCommit(rejectPublicationAfterRoomCompleted = true)
         sync.syncAllRecords(forceFullSync = false)
         assertFalse(sync.recordCacheReady.value)
         assertNotNull(sync.syncProgress.value.error)
@@ -287,8 +289,7 @@ class RecordSyncFullSyncOwnerRegressionTest {
         val initialized = RecordSyncEngine::class.java.getDeclaredField("ownerInitialized")
             .apply { isAccessible = true }.get(rebooted) as CompletableDeferred<*>
         withTimeout(10_000L) { initialized.await() }
-        assertFalse("failed ownership persistence must remain private after restart",
-            rebooted.recordCacheReady.value)
+        val accidentallyPublishedAfterFailedCommit = rebooted.recordCacheReady.value
 
         // Positive control: the exact same owner can be published after an
         // actual successful fetch and owner commit, including a fresh reboot.
@@ -307,6 +308,10 @@ class RecordSyncFullSyncOwnerRegressionTest {
             .apply { isAccessible = true }.get(rebootedAfterSuccess) as CompletableDeferred<*>
         withTimeout(10_000L) { ready.await() }
         assertTrue(rebootedAfterSuccess.recordCacheReady.value)
+        // Keep the known PR #3 persistence bug red. The previous successful
+        // preliminary owner write must not make a failed publication trustworthy.
+        assertFalse("failed FINAL ownership commit must remain private after restart",
+            accidentallyPublishedAfterFailedCommit)
     }
 
 
