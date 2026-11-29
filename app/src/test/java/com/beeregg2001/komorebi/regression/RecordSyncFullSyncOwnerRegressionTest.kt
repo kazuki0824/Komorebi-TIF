@@ -9,6 +9,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.beeregg2001.komorebi.data.SettingsRepository
@@ -220,7 +221,19 @@ class RecordSyncFullSyncOwnerRegressionTest {
     }
 
 
-    private fun engineWithFailingOwnerCommit(failAt: Int? = null, rejectPublicationAfterRoomCompleted: Boolean = false): RecordSyncEngine {
+    private data class RejectedOwnerCommit(
+        val attemptedBackend: String?,
+        val attemptedPending: Boolean?,
+        val persistedBackendBefore: String?,
+        val persistedPendingBefore: Boolean,
+        val roomCompletedAtCommit: Boolean
+    )
+
+    private fun engineWithFailingOwnerCommit(
+        failAt: Int? = null,
+        rejectPublicationAfterRoomCompleted: Boolean = false,
+        rejected: AtomicReference<RejectedOwnerCommit?>? = null
+    ): RecordSyncEngine {
         val original = prefs()
         val commitCalls = AtomicInteger()
         val intercepted = object : SharedPreferences by original {
@@ -243,9 +256,24 @@ class RecordSyncFullSyncOwnerRegressionTest {
                         val nth = commitCalls.incrementAndGet()
                         if (failAt != null && nth == failAt) return false
                         if (rejectPublicationAfterRoomCompleted &&
-                            writtenBackend == selection.value && writtenPending == false &&
-                            runBlocking { db.syncMetaDao().getSyncMeta()?.isInitialBuildCompleted == true }
-                        ) return false
+                            writtenBackend == selection.value && writtenPending == false
+                        ) {
+                            val roomCompleted = runBlocking {
+                                db.syncMetaDao().getSyncMeta()?.isInitialBuildCompleted == true
+                            }
+                            if (roomCompleted) {
+                                rejected?.set(
+                                    RejectedOwnerCommit(
+                                        attemptedBackend = writtenBackend,
+                                        attemptedPending = writtenPending,
+                                        persistedBackendBefore = original.getString("backend", null),
+                                        persistedPendingBefore = original.getBoolean("pending", true),
+                                        roomCompletedAtCommit = roomCompleted
+                                    )
+                                )
+                                return false
+                            }
+                        }
                         return underlying.commit()
                     }
                 }
@@ -278,25 +306,54 @@ class RecordSyncFullSyncOwnerRegressionTest {
         // Reject only the owner/pending=false write AFTER Room committed
         // isInitialBuildCompleted=true. This is the actual reboot-publication
         // boundary and may not be selected by an incidental commit count.
-        val sync = engineWithFailingOwnerCommit(rejectPublicationAfterRoomCompleted = true)
+        val rejected = AtomicReference<RejectedOwnerCommit?>()
+        val sync = engineWithFailingOwnerCommit(
+            rejectPublicationAfterRoomCompleted = true, rejected = rejected
+        )
         sync.syncAllRecords(forceFullSync = false)
         assertFalse(sync.recordCacheReady.value)
         assertNotNull(sync.syncProgress.value.error)
-        assertTrue("the final owner commit must fail only after Room completed",
-            db.syncMetaDao().getSyncMeta()?.isInitialBuildCompleted == true)
-        assertEquals("EDCB", prefs().getString("backend", null))
+        val rejectedAtBoundary = requireNotNull(rejected.get()) {
+            "final publication commit was never attempted and rejected"
+        }
+        assertEquals("EDCB", rejectedAtBoundary.attemptedBackend)
+        assertEquals(false, rejectedAtBoundary.attemptedPending)
+        assertTrue(rejectedAtBoundary.roomCompletedAtCommit)
+        assertEquals("EDCB", rejectedAtBoundary.persistedBackendBefore)
+        assertFalse(rejectedAtBoundary.persistedPendingBefore)
+        // Do not require post-failure Room or preferences to remain unchanged:
+        // proper production rollback is allowed to invalidate either store.
         val rebooted = engine()
         val initialized = RecordSyncEngine::class.java.getDeclaredField("ownerInitialized")
             .apply { isAccessible = true }.get(rebooted) as CompletableDeferred<*>
         withTimeout(10_000L) { initialized.await() }
         val accidentallyPublishedAfterFailedCommit = rebooted.recordCacheReady.value
 
-        // Positive control: the exact same owner can be published after an
-        // actual successful fetch and owner commit, including a fresh reboot.
+        // Restore the precise unowned and incomplete precondition before
+        // the successful positive control. The failed engine must not hand
+        // its already-persisted owner / completed Room state to the control.
+        engines.forEach { e ->
+            val field = RecordSyncEngine::class.java.getDeclaredField("engineScope")
+                .apply { isAccessible = true }
+            (field.get(e) as CoroutineScope).cancel()
+        }
+        db.recordedProgramDao().clearAll()
+        db.recordedProgramDao().upsertAll(listOf(existing()))
+        db.syncMetaDao().upsert(
+            SyncMetaEntity(id = 1, lastSyncedPage = 19, lastSyncedAt = 100L,
+                isInitialBuildCompleted = true)
+        )
+        assertTrue(prefs().edit().clear().commit())
+
+        // Same initial unowned / unknown-cache fixture as the rejected path.
+        val successful = engine()
+        val initially = RecordSyncEngine::class.java.getDeclaredField("ownerInitialized")
+            .apply { isAccessible = true }.get(successful) as CompletableDeferred<*>
+        withTimeout(10_000L) { initially.await() }
+        assertFalse("positive control must begin unowned", successful.recordCacheReady.value)
         Mockito.doReturn(RecordedApiResponse(
             total = 1, recordedPrograms = listOf(remoteRecord(55, "EDCB owned"))
         )).`when`(provider).getRecordedPrograms(Mockito.anyInt(), Mockito.anyInt())
-        val successful = engine()
         successful.syncAllRecords(forceFullSync = false)
         assertEquals("EDCB", prefs().getString("backend", null))
         assertFalse(prefs().getBoolean("pending", true))
