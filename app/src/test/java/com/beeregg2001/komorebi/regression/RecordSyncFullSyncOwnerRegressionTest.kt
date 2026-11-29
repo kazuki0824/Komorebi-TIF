@@ -226,7 +226,8 @@ class RecordSyncFullSyncOwnerRegressionTest {
         val attemptedPending: Boolean?,
         val persistedBackendBefore: String?,
         val persistedPendingBefore: Boolean,
-        val roomCompletedAtCommit: Boolean
+        val roomCompletedAtCommit: Boolean,
+        val fetchedRecordingAtCommit: Boolean
     )
 
     private fun engineWithFailingOwnerCommit(
@@ -268,7 +269,10 @@ class RecordSyncFullSyncOwnerRegressionTest {
                                         attemptedPending = writtenPending,
                                         persistedBackendBefore = original.getString("backend", null),
                                         persistedPendingBefore = original.getBoolean("pending", true),
-                                        roomCompletedAtCommit = roomCompleted
+                                        roomCompletedAtCommit = roomCompleted,
+                                        fetchedRecordingAtCommit = runBlocking {
+                                            55 in db.recordedProgramDao().getAllIds()
+                                        }
                                     )
                                 )
                                 return false
@@ -326,7 +330,8 @@ class RecordSyncFullSyncOwnerRegressionTest {
         assertTrue(rejectedAtBoundary.roomCompletedAtCommit)
         // The prior persisted pending flag is diagnostic: a corrected
         // implementation may deliberately retain pending=true until commit.
-        assertEquals(listOf(55), db.recordedProgramDao().getAllIds())
+        assertTrue("nonempty remote data must have been persisted before rejection",
+            rejectedAtBoundary.fetchedRecordingAtCommit)
         // Do not require post-failure Room or preferences to remain unchanged:
         // proper production rollback is allowed to invalidate either store.
         val rebooted = engine()
