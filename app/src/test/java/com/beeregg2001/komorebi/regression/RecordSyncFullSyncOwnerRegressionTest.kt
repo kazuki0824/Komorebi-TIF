@@ -324,8 +324,8 @@ class RecordSyncFullSyncOwnerRegressionTest {
         assertEquals("EDCB", rejectedAtBoundary.attemptedBackend)
         assertEquals(false, rejectedAtBoundary.attemptedPending)
         assertTrue(rejectedAtBoundary.roomCompletedAtCommit)
-        // The prior persisted pending flag is diagnostic: a corrected
-        // implementation may deliberately retain pending=true until commit.
+        // A correct implementation may keep pending=true until the final
+        // successful commit; do not assert intermediate owner/pending values.
         assertTrue("nonempty remote data must have been persisted before rejection",
             rejectedAtBoundary.fetchedRecordingAtCommit)
         // Do not require post-failure Room or preferences to remain unchanged:
