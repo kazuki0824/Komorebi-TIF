@@ -689,6 +689,14 @@ class ChannelViewModelRegressionTest {
             // has consumed its first value. Switching earlier would be
             // mistaken for the watcher initialization, suppressing refetch.
             awaitObservedBackend(vm, "KONOMITV")
+            // Stop only the normal channel poller while advancing the
+            // 15-second virtual progress tick. The next minute-boundary
+            // poll is wall-clock aligned and can otherwise enter this interval.
+            // Preserve progressUpdateJob: it is the actual stale writer
+            // whose cancellation/ownership we are testing.
+            val pollingField = ChannelViewModel::class.java.getDeclaredField("pollingJob")
+                .apply { isAccessible = true }
+            (pollingField.get(vm) as? Job)?.cancelAndJoin()
             val progressField = ChannelViewModel::class.java.getDeclaredField("progressUpdateJob")
                 .apply { isAccessible = true }
             val oldProgressJob = progressField.get(vm) as Job
@@ -702,6 +710,13 @@ class ChannelViewModelRegressionTest {
                 oldProgressJob.children.any { it.isActive })
             assertEquals("no polling request may consume the old getter gate",
                 oldFetchesBeforeProgressTick, oldBackendFetches.get())
+            // Restore polling just before switching so the production watcher
+            // sees wasPolling=true and starts the replacement progress updater.
+            // Make the new poller non-stale to prevent an immediate old fetch.
+            ChannelViewModel::class.java.getDeclaredField("lastFetchedTimeMillis")
+                .apply { isAccessible = true }
+                .setLong(vm, System.currentTimeMillis())
+            vm.startPolling()
             backend.value = "EDCB"
             awaitObservedBackend(vm, "EDCB")
             assertTrue("switch must start a new-backend provider request",
@@ -719,8 +734,6 @@ class ChannelViewModelRegressionTest {
             // Cancel ONLY channel-list polling, not the progress updater:
             // subsequent newProgram getter calls can then originate only
             // from the production progress-update Job, not a fetch/rebuild.
-            val pollingField = ChannelViewModel::class.java.getDeclaredField("pollingJob")
-                .apply { isAccessible = true }
             (pollingField.get(vm) as? Job)?.cancelAndJoin()
             withTimeout(10_000L) { fetchJob(vm).join() }
             assertTrue("progress updater must remain active after polling stops",
