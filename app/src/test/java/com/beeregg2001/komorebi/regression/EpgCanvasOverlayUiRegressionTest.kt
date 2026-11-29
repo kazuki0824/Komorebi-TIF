@@ -64,8 +64,8 @@ class EpgCanvasOverlayUiRegressionTest {
     private fun setContent(
         uiState: androidx.compose.runtime.State<EpgUiState>,
         gridFocus: FocusRequester = FocusRequester(),
-        onSelection: (EpgProgram) -> Unit = {},
-        onStateCommitted: (EpgUiState) -> Unit = {}
+        onStateCommitted: (EpgUiState) -> Unit = {},
+        onSelection: (EpgProgram) -> Unit = {}
     ) {
         val vm = Mockito.mock(EpgViewModel::class.java)
         store.put(
