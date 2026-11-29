@@ -412,7 +412,10 @@ class EpgViewModelGenerationRegressionTest {
     fun unselectedBsRefreshMustNotCancelAlreadyRunningGrRequest() = runBlocking {
         val started = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
-        val now = OffsetDateTime.now()
+        // Fix the same broadcast day for both the ViewModel's slice window
+        // and the nonempty EPG fixture; no wall-clock 04:00 boundary race.
+        val now = OffsetDateTime.parse("2030-01-04T18:30:00+09:00")
+        viewModel.updateTargetTime(now)
         Mockito.doReturn(flow {
             started.complete(Unit)
             release.await()
