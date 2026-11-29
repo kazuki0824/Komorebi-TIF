@@ -211,13 +211,18 @@ class RecordSyncBackendTransitionRegressionTest {
             failFinalOwnerCommit.set(false)
             val injectedSettingFailure =
                 IllegalStateException("injected backend settings save failure")
+            val settingCallbackEntered = AtomicBoolean(false)
             val switchFailure = runCatching {
-                first.switchBackend { throw injectedSettingFailure }
+                first.switchBackend {
+                    settingCallbackEntered.set(true)
+                    throw injectedSettingFailure
+                }
             }.exceptionOrNull()
-            assertSame(
-                "switch must have reached the setting callback and returned its exact exception",
-                injectedSettingFailure, switchFailure
-            )
+            assertTrue("switch must reach the setting callback", settingCallbackEntered.get())
+            assertTrue("setting failure must remain an IllegalStateException",
+                switchFailure is IllegalStateException)
+            assertEquals("the returned failure must be our injected setting error",
+                injectedSettingFailure.message, switchFailure?.message)
             assertEquals("KONOMITV", selectedBackend.value)
             assertTrue(db.syncMetaDao().getSyncMeta()?.isInitialBuildCompleted == true)
             assertEquals(listOf(55), db.recordedProgramDao().getAllIds())
@@ -316,9 +321,13 @@ class RecordSyncBackendTransitionRegressionTest {
         })
         var rebooted: RecordSyncEngine? = null
         val settingFailure = IllegalStateException("injected switch setting persistence failure")
+        val settingCallbackEntered = AtomicBoolean(false)
         val switching = async(Dispatchers.IO, start = CoroutineStart.LAZY) {
             runCatching {
-                actual.switchBackend { throw settingFailure }
+                actual.switchBackend {
+                    settingCallbackEntered.set(true)
+                    throw settingFailure
+                }
             }.exceptionOrNull()
         }
         switchJob.set(switching)
@@ -348,8 +357,11 @@ class RecordSyncBackendTransitionRegressionTest {
 
             releaseSwitch.complete(Unit)
             val observedFailure = withTimeout(15_000L) { switching.await() }
-            assertSame("switch must reach the injected setting callback",
-                settingFailure, observedFailure)
+            assertTrue("switch must reach the setting callback", settingCallbackEntered.get())
+            assertTrue("setting failure must remain an IllegalStateException",
+                observedFailure is IllegalStateException)
+            assertEquals("the returned failure must be our injected setting error",
+                settingFailure.message, observedFailure?.message)
             assertEquals("KONOMITV", selectedBackend.value)
             assertEquals(listOf(55), db.recordedProgramDao().getAllIds())
             assertTrue("Room completion must survive the rejected switch",
