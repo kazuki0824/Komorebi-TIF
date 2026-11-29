@@ -369,8 +369,8 @@ class RecordSyncFullSyncOwnerRegressionTest {
             .apply { isAccessible = true }.get(rebootedAfterSuccess) as CompletableDeferred<*>
         withTimeout(10_000L) { ready.await() }
         assertTrue(rebootedAfterSuccess.recordCacheReady.value)
-        // Keep the known PR #3 persistence bug red. The previous successful
-        // preliminary owner write must not make a failed publication trustworthy.
+        // A rejected final ownership commit must not make the cache
+        // publishable after restart, regardless of earlier staged writes.
         assertFalse("failed FINAL ownership commit must remain private after restart",
             accidentallyPublishedAfterFailedCommit)
     }
@@ -390,6 +390,79 @@ class RecordSyncFullSyncOwnerRegressionTest {
                 videoCodec = "H264", audioCodec = "AAC"
             )
         )
+
+
+    @Test
+    fun interruptedRealFullSyncResumesSavedPageWithoutPublishingPartialCache() = runBlocking {
+        // Unlike a synthetic pending=false checkpoint, this executes the
+        // production full-sync path which persists pending=true on page zero.
+        // Throttling forces one page per window so page 1 is committed before
+        // the injected page-2 fetch failure.
+        val rejectPageTwo = java.util.concurrent.atomic.AtomicBoolean(true)
+        val seenPages = java.util.concurrent.CopyOnWriteArrayList<Int>()
+        Mockito.doAnswer { invocation ->
+            val page = invocation.arguments[0] as Int
+            seenPages.add(page)
+            when (page) {
+                1 -> RecordedApiResponse(
+                    total = 10, recordedPrograms = listOf(remoteRecord(55, "saved page one"))
+                )
+                2 -> if (rejectPageTwo.get()) {
+                    throw IllegalStateException("injected page-two transport failure")
+                } else {
+                    RecordedApiResponse(
+                        total = 10, recordedPrograms = listOf(remoteRecord(56, "resumed page two"))
+                    )
+                }
+                else -> RecordedApiResponse(total = 10, recordedPrograms = emptyList())
+            }
+        }.`when`(provider).getRecordedPrograms(Mockito.anyInt(), Mockito.anyInt())
+
+        val initial = engine()
+        initial.setThrottled(true)
+        initial.syncAllRecords(forceFullSync = false)
+        assertNotNull("page-two failure must be reported", initial.syncProgress.value.error)
+        assertFalse("incomplete full sync must not publish", initial.recordCacheReady.value)
+        assertEquals(listOf(1, 2), seenPages.toList())
+        assertEquals(listOf(55), db.recordedProgramDao().getAllIds())
+        assertEquals("EDCB", prefs().getString("backend", null))
+        assertTrue("incomplete owner remains pending", prefs().getBoolean("pending", false))
+        val incomplete = requireNotNull(db.syncMetaDao().getSyncMeta())
+        assertEquals(1, incomplete.lastSyncedPage)
+        assertFalse(incomplete.isInitialBuildCompleted)
+
+        // Simulate a new process with the same persisted Room and preferences.
+        // The original engine must no longer be able to mutate these stores.
+        val scopeField = RecordSyncEngine::class.java.getDeclaredField("engineScope")
+            .apply { isAccessible = true }
+        (scopeField.get(initial) as CoroutineScope).cancel()
+        val restarted = engine()
+        restarted.setThrottled(true)
+        val initField = RecordSyncEngine::class.java.getDeclaredField("ownerInitialized")
+            .apply { isAccessible = true }
+        withTimeout(10_000L) {
+            (initField.get(restarted) as CompletableDeferred<*>).await()
+        }
+        assertFalse("saved partial result remains private after restart",
+            restarted.recordCacheReady.value)
+
+        rejectPageTwo.set(false)
+        seenPages.clear()
+        restarted.syncAllRecords(forceFullSync = false)
+
+        // A same-backend resume must preserve page one and start at page two.
+        // A regression that treats pending=true as a new backend would erase
+        // the checkpoint and refetch page one here.
+        assertEquals("resume should fetch page 2 then the empty terminal page",
+            listOf(2, 3), seenPages.toList())
+        assertTrue("previously committed page-one row must be retained",
+            db.recordedProgramDao().getAllIds().containsAll(listOf(55, 56)))
+        assertNull("retry must finish successfully", restarted.syncProgress.value.error)
+        assertEquals(0, db.syncMetaDao().getSyncMeta()?.lastSyncedPage)
+        assertTrue(db.syncMetaDao().getSyncMeta()?.isInitialBuildCompleted == true)
+        assertFalse(prefs().getBoolean("pending", true))
+        assertTrue("only a completed build may become public", restarted.recordCacheReady.value)
+    }
 
     @Test
     fun matchingOwnerIncompleteSyncResumesAtCheckpointPlusOneAndKeepsEarlierRows() = runBlocking {
