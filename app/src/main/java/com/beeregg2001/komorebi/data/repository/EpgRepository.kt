@@ -35,6 +35,7 @@ import java.text.Normalizer
 import java.time.OffsetDateTime
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 import javax.inject.Inject
@@ -66,6 +67,46 @@ class EpgRepository @Inject constructor(
 ) {
     private val memoryCache = ConcurrentHashMap<String, List<EpgChannelWrapper>>()
     private val coverage = ConcurrentHashMap<String, Pair<Long, Long>>()
+    private val cacheRequestCounter = AtomicLong()
+    private val latestCacheRequest = ConcurrentHashMap<String, Long>()
+    private val cacheWriteLocks = ConcurrentHashMap<String, Mutex>()
+
+    private fun beginCacheRequest(key: String): Long = cacheRequestCounter.incrementAndGet().also { id ->
+        latestCacheRequest.merge(key, id) { old, newer -> maxOf(old, newer) }
+    }
+
+    private suspend fun publishNetworkCacheIfCurrent(
+        key: String, backend: String, requestId: Long,
+        channels: List<EpgChannelWrapper>, start: Long, end: Long, persist: Boolean
+    ): Boolean {
+        val lock = cacheWriteLocks.getOrPut(key) { Mutex() }
+        lock.lock()
+        try {
+            if (latestCacheRequest[key] != requestId ||
+                settingsRepository.backendType.first() != backend) return false
+            synchronized(coverage) {
+                memoryCache[key] = channels
+                coverage[key] = start to end
+            }
+            if (persist) saveToFileCache(key, channels)
+            return true
+        } finally {
+            lock.unlock()
+        }
+    }
+
+    private suspend fun saveNetworkCacheIfCurrent(
+        key: String, backend: String, requestId: Long, channels: List<EpgChannelWrapper>
+    ) {
+        val lock = cacheWriteLocks.getOrPut(key) { Mutex() }
+        lock.lock()
+        try {
+            if (latestCacheRequest[key] == requestId &&
+                settingsRepository.backendType.first() == backend) saveToFileCache(key, channels)
+        } finally {
+            lock.unlock()
+        }
+    }
     private val tifCacheRevision = java.util.concurrent.atomic.AtomicLong(0L)
     private val tifRequestSequence = java.util.concurrent.atomic.AtomicLong(0L)
     // TIFの取得済み範囲は放送種別一括ではなく、局ごとに保持する。
@@ -611,6 +652,7 @@ class EpgRepository @Inject constructor(
     ) {
         val requestBackend = settingsRepository.backendType.first()
         val cacheKey = requestBackend + "_" + channelType
+        val requestId = if (requestBackend == TifInput.BACKEND_TYPE) 0L else beginCacheRequest(cacheKey)
         val requestRevision = tifCacheRevision.get()
         if (requestBackend == TifInput.BACKEND_TYPE) {
             val alreadyCovered = tifRangeCovered(cacheKey, startTime.toInstant().toEpochMilli(),
@@ -627,8 +669,8 @@ class EpgRepository @Inject constructor(
         // ★修正: DBではなくファイルから読み込む
         val cachedData = if (requestBackend == TifInput.BACKEND_TYPE) null else readFromFileCache(cacheKey)
         if (cachedData != null) {
-            if (settingsRepository.backendType.first() != requestBackend) return
-            memoryCache[cacheKey] = cachedData
+            if (!publishNetworkCacheIfCurrent(cacheKey, requestBackend, requestId, cachedData,
+                    startTime.toInstant().toEpochMilli(), endTime.toInstant().toEpochMilli(), false)) return
 
             val oneDayLater = System.currentTimeMillis() + (24 * 60 * 60 * 1000)
             val isFresh = cachedData.flatMap { it.programs }.any {
@@ -664,10 +706,12 @@ class EpgRepository @Inject constructor(
             if (settingsRepository.backendType.first() != requestBackend ||
                 (requestBackend == TifInput.BACKEND_TYPE &&
                  requestRevision != tifCacheRevision.get())) return
-            cacheEpg(cacheKey, requestBackend, startTime.toInstant().toEpochMilli(),
-                endTime.toInstant().toEpochMilli(), channels, requestRevision,
-                fetched?.sequence ?: 0L, snapshot?.failedChannelIds.orEmpty())
-            if (requestBackend != TifInput.BACKEND_TYPE) saveToFileCache(cacheKey, channels)
+            if (requestBackend == TifInput.BACKEND_TYPE) {
+                cacheEpg(cacheKey, requestBackend, startTime.toInstant().toEpochMilli(),
+                    endTime.toInstant().toEpochMilli(), channels, requestRevision,
+                    fetched?.sequence ?: 0L, snapshot?.failedChannelIds.orEmpty())
+            } else publishNetworkCacheIfCurrent(cacheKey, requestBackend, requestId, channels,
+                startTime.toInstant().toEpochMilli(), endTime.toInstant().toEpochMilli(), true)
 
         } catch (e: Exception) {
             if (e is CancellationException) throw e
@@ -684,6 +728,7 @@ class EpgRepository @Inject constructor(
     ): Flow<Result<List<EpgChannelWrapper>>> = flow {
         val requestBackend = settingsRepository.backendType.first()
         val cacheKey = requestBackend + "_" + channelType
+        val requestId = if (requestBackend == TifInput.BACKEND_TYPE) 0L else beginCacheRequest(cacheKey)
         val requestRevision = tifCacheRevision.get()
         if (settingsRepository.backendType.first() != requestBackend) return@flow
         // TIF番組は取得時の可視性を確認した結果のみ表示する。旧メモリは先出ししない。
@@ -699,8 +744,8 @@ class EpgRepository @Inject constructor(
             val cachedData = if (requestBackend == TifInput.BACKEND_TYPE)
                 null else readFromFileCache(cacheKey)
             if (cachedData != null) {
-                if (settingsRepository.backendType.first() != requestBackend) return@flow
-                memoryCache[cacheKey] = cachedData
+                if (!publishNetworkCacheIfCurrent(cacheKey, requestBackend, requestId, cachedData,
+                        startTime.toInstant().toEpochMilli(), endTime.toInstant().toEpochMilli(), false)) return@flow
                 emit(Result.success(cachedData))
                 emittedSuccess = true
             }
@@ -762,11 +807,16 @@ class EpgRepository @Inject constructor(
                 )) else emit(Result.success(channels))
                 return@flow
             }
-            val published = cacheEpg(cacheKey, requestBackend,
-                startTime.toInstant().toEpochMilli(), endTime.toInstant().toEpochMilli(),
-                channels, requestRevision, fetched?.sequence ?: 0L,
-                snapshot?.failedChannelIds.orEmpty(), cutoff = cacheCutoff)
-                ?: return@flow
+            val published = if (requestBackend == TifInput.BACKEND_TYPE) {
+                cacheEpg(cacheKey, requestBackend,
+                    startTime.toInstant().toEpochMilli(), endTime.toInstant().toEpochMilli(),
+                    channels, requestRevision, fetched?.sequence ?: 0L,
+                    snapshot?.failedChannelIds.orEmpty(), cutoff = cacheCutoff) ?: return@flow
+            } else {
+                if (!publishNetworkCacheIfCurrent(cacheKey, requestBackend, requestId, channels,
+                        startTime.toInstant().toEpochMilli(), endTime.toInstant().toEpochMilli(), false)) return@flow
+                channels
+            }
             if (settingsRepository.backendType.first() != requestBackend ||
                 (requestBackend == TifInput.BACKEND_TYPE &&
                  requestRevision != tifCacheRevision.get())) return@flow
@@ -837,14 +887,17 @@ class EpgRepository @Inject constructor(
             } else {
                 emit(Result.success(published))
                 CoroutineScope(Dispatchers.IO).launch {
-                    saveToFileCache(cacheKey, published)
+                    saveNetworkCacheIfCurrent(cacheKey, requestBackend, requestId, published)
                 }
             }
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             Log.e("EPG", "Fetch Error: $startTime to $endTime", e)
             // TIFは旧メモリキャッシュを成功送信しない。既存値の有無と関係なく失敗を通知する。
-            if (!emittedSuccess) emit(Result.failure(e))
+            if (!emittedSuccess &&
+                (requestBackend == TifInput.BACKEND_TYPE ||
+                    (latestCacheRequest[cacheKey] == requestId &&
+                        settingsRepository.backendType.first() == requestBackend))) emit(Result.failure(e))
         }
     }
 
