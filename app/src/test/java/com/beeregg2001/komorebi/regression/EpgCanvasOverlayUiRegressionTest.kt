@@ -355,11 +355,16 @@ class EpgCanvasOverlayUiRegressionTest {
             logoUrls = emptyList(), mirakurunIp = "", mirakurunPort = "",
             targetTime = now
         )
-        val state = mutableStateOf<EpgUiState>(success(old))
+        // Install the Composable while idle, then trigger the blocked
+        // Success conversion through the real state-driven LaunchedEffect.
+        // This avoids assuming that compose.setContent can return while the
+        // initial effect's Default-dispatcher conversion is blocked.
+        val state = mutableStateOf<EpgUiState>(EpgUiState.Loading)
         val selection = AtomicReference<String?>()
         val focus = FocusRequester()
         try {
             setContent(state, focus) { selection.set(it.id) }
+            compose.runOnUiThread { state.value = success(old) }
             assertTrue(
                 "the real canvas LaunchedEffect must enter the old programme conversion",
                 enteredConversion.await(15, TimeUnit.SECONDS)
