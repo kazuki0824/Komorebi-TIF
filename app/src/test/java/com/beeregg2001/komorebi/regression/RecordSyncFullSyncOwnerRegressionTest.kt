@@ -244,7 +244,7 @@ class RecordSyncFullSyncOwnerRegressionTest {
                         if (failAt != null && nth == failAt) return false
                         if (rejectPublicationAfterRoomCompleted &&
                             writtenBackend == selection.value && writtenPending == false &&
-                            db.syncMetaDao().getSyncMeta()?.isInitialBuildCompleted == true
+                            runBlocking { db.syncMetaDao().getSyncMeta()?.isInitialBuildCompleted == true }
                         ) return false
                         return underlying.commit()
                     }
