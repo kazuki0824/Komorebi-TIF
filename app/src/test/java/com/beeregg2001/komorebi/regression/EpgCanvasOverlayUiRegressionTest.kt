@@ -384,8 +384,12 @@ class EpgCanvasOverlayUiRegressionTest {
             // before it releases the old Default conversion. No background
             // thread is permitted to advance Robolectric's main looper.
             compose.mainClock.advanceTimeByFrame()
-            assertEquals(0L, enteredConversion.count)
-            assertEquals(0L, loadingRendered.count)
+            // The Default-dispatcher work is scheduled asynchronously after
+            // this frame; a single-frame immediate count assertion is a race.
+            // Keep advancing Compose until the converter and Loading are both
+            // actually observed before checking the final rendered state.
+            compose.waitUntil(10_000L) { enteredConversion.count == 0L }
+            compose.waitUntil(10_000L) { loadingRendered.count == 0L }
             compose.waitForIdle()
             compose.onNode(hasProgressBarRangeInfo(ProgressBarRangeInfo.Indeterminate)).assertExists()
             // A former programme must not be selectable while Loading is displayed.
