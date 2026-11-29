@@ -5,9 +5,6 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.currentComposer
 import androidx.compose.runtime.InternalComposeApi
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.joinAll
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.test.ExperimentalTestApi
@@ -412,8 +409,10 @@ class EpgCanvasOverlayUiRegressionTest {
             // Crucial: wait for the *actual cancelled coroutine jobs* to
             // complete, not just the mocked getter, frame or UI idle.
             releaseConversion.countDown()
-            runBlocking {
-                withTimeout(10_000L) { canceledSuccessJobs.joinAll() }
+            // Poll Job completion through Compose's UI-aware scheduler so
+            // cancellation cleanup that resumes on Main can make progress.
+            compose.waitUntil(10_000L) {
+                canceledSuccessJobs.all { it.isCompleted }
             }
             assertTrue("old cancelled effects must have finished before assertions",
                 canceledSuccessJobs.all { it.isCompleted })
