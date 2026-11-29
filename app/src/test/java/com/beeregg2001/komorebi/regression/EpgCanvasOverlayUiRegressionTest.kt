@@ -2,6 +2,12 @@ package com.beeregg2001.komorebi.regression
 
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.currentComposer
+import androidx.compose.runtime.InternalComposeApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.test.ExperimentalTestApi
@@ -46,7 +52,7 @@ import org.robolectric.annotation.GraphicsMode
 import java.time.OffsetDateTime
 
 /** Exercises ModernEpgCanvasEngine_Smooth directly, not only its state engine. */
-@OptIn(ExperimentalTestApi::class)
+@OptIn(ExperimentalTestApi::class, InternalComposeApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w1280dp-h720dp")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -54,6 +60,7 @@ class EpgCanvasOverlayUiRegressionTest {
     @get:Rule val compose = createComposeRule()
     private val store = ViewModelStore()
     private val rootAndroidView = AtomicReference<android.view.View?>()
+    private val effectParentJob = AtomicReference<Job?>()
     private val owner = object : ViewModelStoreOwner {
         override val viewModelStore: ViewModelStore = store
     }
@@ -79,6 +86,7 @@ class EpgCanvasOverlayUiRegressionTest {
         Mockito.`when`(settings.epgVisibleHours).thenReturn(MutableStateFlow("6"))
         compose.setContent {
             rootAndroidView.set(LocalView.current)
+            effectParentJob.set(currentComposer.applyCoroutineContext[Job])
             CompositionLocalProvider(LocalViewModelStoreOwner provides owner) {
                 KomorebiTheme {
                     val screenState = uiState.value
@@ -376,19 +384,39 @@ class EpgCanvasOverlayUiRegressionTest {
                         loadingCommitted.countDown()
                 }
             )
+            compose.waitForIdle()
+            // Observe the real composition's effect parent. LaunchedEffect
+            // children are tracked before Success, so an old in-flight job
+            // cannot be confused with a newly launched Loading effect.
+            val effectParent = requireNotNull(effectParentJob.get()) {
+                "Compose effect parent job was not exposed"
+            }
+            val beforeSuccess = effectParent.children.toSet()
             compose.runOnIdle { state.value = success(old) }
-            // Distinguish committed Success composition from execution of
-            // its LaunchedEffect / asynchronous EPG conversion.
             compose.waitForIdle()
             assertEquals("Success did not commit", 0L, successCommitted.count)
             compose.waitUntil(10_000L) { enteredConversion.count == 0L }
+            val successJobs = effectParent.children.filter {
+                it !in beforeSuccess && it.isActive
+            }.toList()
+            assertTrue("in-flight Success must own a live composition job",
+                successJobs.isNotEmpty())
+
             compose.runOnIdle { state.value = EpgUiState.Loading }
             compose.waitForIdle()
             assertEquals("Loading did not commit", 0L, loadingCommitted.count)
+            val canceledSuccessJobs = successJobs.filter { it.isCancelled }
+            assertTrue("Loading must cancel at least one Success-side LaunchedEffect",
+                canceledSuccessJobs.isNotEmpty())
             compose.onNode(hasProgressBarRangeInfo(ProgressBarRangeInfo.Indeterminate)).assertExists()
-            // The old conversion is still blocked at this point; release
-            // only after the Loading transition and its effects were drained.
+            // Crucial: wait for the *actual cancelled coroutine jobs* to
+            // complete, not just the mocked getter, frame or UI idle.
             releaseConversion.countDown()
+            runBlocking {
+                withTimeout(10_000L) { canceledSuccessJobs.joinAll() }
+            }
+            assertTrue("old cancelled effects must have finished before assertions",
+                canceledSuccessJobs.all { it.isCompleted })
             compose.waitForIdle()
             // A former programme must not be selectable while Loading is displayed.
             compose.runOnIdle { focus.requestFocus() }
