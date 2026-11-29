@@ -1,6 +1,7 @@
 package com.beeregg2001.komorebi.regression
 
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.test.ExperimentalTestApi
@@ -63,8 +64,8 @@ class EpgCanvasOverlayUiRegressionTest {
     private fun setContent(
         uiState: androidx.compose.runtime.State<EpgUiState>,
         gridFocus: FocusRequester = FocusRequester(),
-        onUiStateObserved: (EpgUiState) -> Unit = {},
-        onSelection: (EpgProgram) -> Unit = {}
+        onSelection: (EpgProgram) -> Unit = {},
+        onStateCommitted: (EpgUiState) -> Unit = {}
     ) {
         val vm = Mockito.mock(EpgViewModel::class.java)
         store.put(
@@ -81,7 +82,7 @@ class EpgCanvasOverlayUiRegressionTest {
             CompositionLocalProvider(LocalViewModelStoreOwner provides owner) {
                 KomorebiTheme {
                     val screenState = uiState.value
-                    onUiStateObserved(screenState)
+                    SideEffect { onStateCommitted(screenState) }
                     ModernEpgCanvasEngine_Smooth(
                         uiState = screenState,
                         logoUrls = emptyList(),
@@ -348,6 +349,8 @@ class EpgCanvasOverlayUiRegressionTest {
         val old = Mockito.spy(program("OLD"))
         val state = mutableStateOf<EpgUiState>(EpgUiState.Loading)
         val enteredConversion = CountDownLatch(1)
+        val successCommitted = CountDownLatch(1)
+        val loadingCommitted = CountDownLatch(1)
         val releaseConversion = CountDownLatch(1)
         Mockito.doAnswer {
             enteredConversion.countDown()
@@ -364,14 +367,24 @@ class EpgCanvasOverlayUiRegressionTest {
         val selection = AtomicReference<String?>()
         val focus = FocusRequester()
         try {
-            setContent(state, focus, onSelection = { selection.set(it.id) })
+            setContent(
+                state, focus,
+                onSelection = { selection.set(it.id) },
+                onStateCommitted = { applied ->
+                    if (applied is EpgUiState.Success) successCommitted.countDown()
+                    if (applied is EpgUiState.Loading && successCommitted.count == 0L)
+                        loadingCommitted.countDown()
+                }
+            )
             compose.runOnIdle { state.value = success(old) }
-            // Start the actual Success-side LaunchedEffect, not a direct
-            // EpgState call. Keep the old converter blocked until Loading
-            // has recomposed and Compose has drained the main UI work.
+            // Distinguish committed Success composition from execution of
+            // its LaunchedEffect / asynchronous EPG conversion.
+            compose.waitForIdle()
+            assertEquals("Success did not commit", 0L, successCommitted.count)
             compose.waitUntil(10_000L) { enteredConversion.count == 0L }
             compose.runOnIdle { state.value = EpgUiState.Loading }
             compose.waitForIdle()
+            assertEquals("Loading did not commit", 0L, loadingCommitted.count)
             compose.onNode(hasProgressBarRangeInfo(ProgressBarRangeInfo.Indeterminate)).assertExists()
             // The old conversion is still blocked at this point; release
             // only after the Loading transition and its effects were drained.
