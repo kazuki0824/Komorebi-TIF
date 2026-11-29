@@ -365,19 +365,26 @@ class EpgCanvasOverlayUiRegressionTest {
         try {
             setContent(state, focus) { selection.set(it.id) }
             compose.runOnUiThread { state.value = success(old) }
-            // Advance the frame that applies Success and starts its LaunchedEffect.
-            // The conversion itself runs on Dispatchers.Default, so do NOT call
-            // waitForIdle until that computation has been cancelled and released.
-            compose.mainClock.advanceTimeByFrame()
-            compose.waitUntil(10_000L) {
-                enteredConversion.count == 0L
+            // A frame-advance may wait for the pending LaunchedEffect to settle.
+            // Drive that frame independently so the test thread remains free to
+            // observe the blocked Default conversion and issue the Loading change.
+            val frameDriver = java.util.concurrent.Executors.newSingleThreadExecutor()
+            val pendingFrame = frameDriver.submit {
+                compose.mainClock.advanceTimeByFrame()
             }
-            // This is the production key change that cancels the previous
-            // LaunchedEffect before its Loading branch clears EpgState.
-            compose.runOnUiThread { state.value = EpgUiState.Loading }
-            compose.onNode(hasProgressBarRangeInfo(ProgressBarRangeInfo.Indeterminate)).assertExists()
-            releaseConversion.countDown()
+            try {
+                assertTrue("real Compose conversion must reach the injected program getter",
+                    enteredConversion.await(10, TimeUnit.SECONDS))
+                compose.runOnUiThread { state.value = EpgUiState.Loading }
+            } finally {
+                releaseConversion.countDown()
+                pendingFrame.get(15, TimeUnit.SECONDS)
+                frameDriver.shutdownNow()
+            }
+            // The production key has changed to Loading, and the old conversion
+            // has been released. Verify the rendered overlay and inert selection.
             compose.waitForIdle()
+            compose.onNode(hasProgressBarRangeInfo(ProgressBarRangeInfo.Indeterminate)).assertExists()
             // A former programme must not be selectable while Loading is displayed.
             compose.runOnIdle { focus.requestFocus() }
             compose.onRoot().performKeyInput { pressKey(Key.Enter) }
