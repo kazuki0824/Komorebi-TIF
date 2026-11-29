@@ -224,8 +224,6 @@ class RecordSyncFullSyncOwnerRegressionTest {
     private data class RejectedOwnerCommit(
         val attemptedBackend: String?,
         val attemptedPending: Boolean?,
-        val persistedBackendBefore: String?,
-        val persistedPendingBefore: Boolean,
         val roomCompletedAtCommit: Boolean,
         val fetchedRecordingAtCommit: Boolean
     )
@@ -267,8 +265,6 @@ class RecordSyncFullSyncOwnerRegressionTest {
                                     RejectedOwnerCommit(
                                         attemptedBackend = writtenBackend,
                                         attemptedPending = writtenPending,
-                                        persistedBackendBefore = original.getString("backend", null),
-                                        persistedPendingBefore = original.getBoolean("pending", true),
                                         roomCompletedAtCommit = roomCompleted,
                                         fetchedRecordingAtCommit = runBlocking {
                                             55 in db.recordedProgramDao().getAllIds()
