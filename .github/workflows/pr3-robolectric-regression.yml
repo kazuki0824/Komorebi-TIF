@@ -147,7 +147,7 @@ jobs:
               "EpgInFlightBackendRegressionTest": 12,
               "EpgFileCacheRegressionTest": 11,
               "EpgSearchBackendRegressionTest": 8,
-              "EpgStateRegressionTest": 3,
+              "EpgStateRegressionTest": 2,
               "EpgCanvasOverlayUiRegressionTest": 7,
               "EpgViewModelGenerationRegressionTest": 22,
               "ExistingHomeNavigationRegressionTest": 4,
