@@ -396,26 +396,41 @@ class EpgCanvasOverlayUiRegressionTest {
             val successJobs = effectParent.children.filter {
                 it !in beforeSuccess && it.isActive
             }.toList()
-            assertTrue("in-flight Success must own a live composition job",
-                successJobs.isNotEmpty())
+            // EpgState.updateData() is called in the production LaunchedEffect;
+            // it enters withContext(Default) and launches async channel work.
+            // The blocked program getter runs in that async grandchild. A
+            // generic cancelled sibling effect is NOT evidence of completion.
+            val conversionOwners = successJobs.filter { effect ->
+                effect.children.any { converter ->
+                    converter.isActive && converter.children.any { worker -> worker.isActive }
+                }
+            }
+            assertEquals(
+                "blocked getter must identify exactly one structured EPG conversion owner",
+                1, conversionOwners.size
+            )
+            val oldConversionJob = conversionOwners.single()
+            assertTrue("EPG conversion owner must still be active while getter waits",
+                oldConversionJob.isActive)
 
             compose.runOnIdle { state.value = EpgUiState.Loading }
             compose.waitForIdle()
             assertEquals("Loading did not commit", 0L, loadingCommitted.count)
-            val canceledSuccessJobs = successJobs.filter { it.isCancelled }
-            assertTrue("Loading must cancel at least one Success-side LaunchedEffect",
-                canceledSuccessJobs.isNotEmpty())
+            assertTrue(
+                "the actual EPG conversion owner must be cancelled before release",
+                oldConversionJob.isCancelled
+            )
+            assertFalse(
+                "blocked getter must prevent the cancelled conversion from finishing early",
+                oldConversionJob.isCompleted
+            )
             compose.onNode(hasProgressBarRangeInfo(ProgressBarRangeInfo.Indeterminate)).assertExists()
-            // Crucial: wait for the *actual cancelled coroutine jobs* to
-            // complete, not just the mocked getter, frame or UI idle.
             releaseConversion.countDown()
-            // Poll Job completion through Compose's UI-aware scheduler so
-            // cancellation cleanup that resumes on Main can make progress.
-            compose.waitUntil(10_000L) {
-                canceledSuccessJobs.all { it.isCompleted }
-            }
-            assertTrue("old cancelled effects must have finished before assertions",
-                canceledSuccessJobs.all { it.isCompleted })
+            // Compose test scheduler permits Main cancellation cleanup. Join the
+            // identified owner, not an arbitrary cancelled sibling effect.
+            compose.waitUntil(10_000L) { oldConversionJob.isCompleted }
+            assertTrue("old EPG conversion must finish before stale-data assertions",
+                oldConversionJob.isCompleted)
             compose.waitForIdle()
             // A former programme must not be selectable while Loading is displayed.
             compose.runOnIdle { focus.requestFocus() }
