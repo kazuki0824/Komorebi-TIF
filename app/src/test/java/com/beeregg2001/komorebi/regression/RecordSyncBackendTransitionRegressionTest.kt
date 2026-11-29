@@ -208,12 +208,15 @@ class RecordSyncBackendTransitionRegressionTest {
             // The publication failure is no longer injected; only the
             // backend-setting callback fails during switchBackend().
             failFinalOwnerCommit.set(false)
+            val injectedSettingFailure =
+                IllegalStateException("injected backend settings save failure")
             val switchFailure = runCatching {
-                first.switchBackend {
-                    throw IllegalStateException("injected backend settings save failure")
-                }
+                first.switchBackend { throw injectedSettingFailure }
             }.exceptionOrNull()
-            assertTrue("settings failure must surface", switchFailure is IllegalStateException)
+            assertSame(
+                "switch must have reached the setting callback and returned its exact exception",
+                injectedSettingFailure, switchFailure
+            )
             assertEquals("KONOMITV", selectedBackend.value)
             assertTrue(db.syncMetaDao().getSyncMeta()?.isInitialBuildCompleted == true)
             assertEquals(listOf(55), db.recordedProgramDao().getAllIds())
