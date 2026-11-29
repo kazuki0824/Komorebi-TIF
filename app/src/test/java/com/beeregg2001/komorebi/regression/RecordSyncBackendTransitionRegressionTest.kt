@@ -224,16 +224,17 @@ class RecordSyncBackendTransitionRegressionTest {
             // after process recreation, despite wasReady=false in memory.
             val pendingAfterFailedSwitch = prefs.getBoolean("pending", false)
             (scopeField.get(first) as CoroutineScope).cancel()
-            restarted = RecordSyncEngine(
+            val rebooted = RecordSyncEngine(
                 upstream, db, settings, db.aiSeriesDictionaryDao(), context
             )
+            restarted = rebooted
             withTimeout(10_000L) {
-                (initField.get(restarted) as CompletableDeferred<*>).await()
+                (initField.get(rebooted) as CompletableDeferred<*>).await()
             }
             assertFalse(
                 "failed switch must preserve the previous untrusted state after restart " +
                     "(pendingAfterFailedSwitch=$pendingAfterFailedSwitch)",
-                restarted.recordCacheReady.value
+                rebooted.recordCacheReady.value
             )
             assertTrue("rollback must retain preexisting pending=true", pendingAfterFailedSwitch)
         } finally {
