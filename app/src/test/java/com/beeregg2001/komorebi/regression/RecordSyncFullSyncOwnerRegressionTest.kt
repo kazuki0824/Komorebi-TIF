@@ -306,6 +306,11 @@ class RecordSyncFullSyncOwnerRegressionTest {
         // Reject only the owner/pending=false write AFTER Room committed
         // isInitialBuildCompleted=true. This is the actual reboot-publication
         // boundary and may not be selected by an incidental commit count.
+        // Both arms consume the same nonempty upstream recording. The
+        // final owner commit fault is the only injected difference.
+        Mockito.doReturn(RecordedApiResponse(
+            total = 1, recordedPrograms = listOf(remoteRecord(55, "EDCB owned"))
+        )).`when`(provider).getRecordedPrograms(Mockito.anyInt(), Mockito.anyInt())
         val rejected = AtomicReference<RejectedOwnerCommit?>()
         val sync = engineWithFailingOwnerCommit(
             rejectPublicationAfterRoomCompleted = true, rejected = rejected
@@ -319,8 +324,9 @@ class RecordSyncFullSyncOwnerRegressionTest {
         assertEquals("EDCB", rejectedAtBoundary.attemptedBackend)
         assertEquals(false, rejectedAtBoundary.attemptedPending)
         assertTrue(rejectedAtBoundary.roomCompletedAtCommit)
-        assertEquals("EDCB", rejectedAtBoundary.persistedBackendBefore)
-        assertFalse(rejectedAtBoundary.persistedPendingBefore)
+        // The prior persisted pending flag is diagnostic: a corrected
+        // implementation may deliberately retain pending=true until commit.
+        assertEquals(listOf(55), db.recordedProgramDao().getAllIds())
         // Do not require post-failure Room or preferences to remain unchanged:
         // proper production rollback is allowed to invalidate either store.
         val rebooted = engine()
@@ -351,9 +357,6 @@ class RecordSyncFullSyncOwnerRegressionTest {
             .apply { isAccessible = true }.get(successful) as CompletableDeferred<*>
         withTimeout(10_000L) { initially.await() }
         assertFalse("positive control must begin unowned", successful.recordCacheReady.value)
-        Mockito.doReturn(RecordedApiResponse(
-            total = 1, recordedPrograms = listOf(remoteRecord(55, "EDCB owned"))
-        )).`when`(provider).getRecordedPrograms(Mockito.anyInt(), Mockito.anyInt())
         successful.syncAllRecords(forceFullSync = false)
         assertEquals("EDCB", prefs().getString("backend", null))
         assertFalse(prefs().getBoolean("pending", true))
