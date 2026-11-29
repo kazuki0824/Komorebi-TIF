@@ -35,6 +35,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.withTimeout
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import com.beeregg2001.komorebi.data.sync.SyncProgress
@@ -244,6 +245,138 @@ class RecordSyncBackendTransitionRegressionTest {
             failFinalOwnerCommit.set(false)
             (scopeField.get(first) as CoroutineScope).cancel()
             restarted?.let { (scopeField.get(it) as CoroutineScope).cancel() }
+        }
+    }
+
+    @Test
+    fun concurrentSyncPublicationBeforeFailedSwitchRestoresCommittedOwnerOnRestart() = runBlocking {
+        // The switch snapshots wasReady / previousPending *before* joining
+        // activeSyncJob. Keep the actual initial sync blocked in its provider
+        // until the switch has reached the jobMutex boundary after snapshot.
+        val prefs = context.getSharedPreferences(
+            "record_cache_backend_owner", Context.MODE_PRIVATE
+        )
+        assertTrue(prefs.edit().putString("backend", "KONOMITV")
+            .putBoolean("pending", true).commit())
+        db.syncMetaDao().upsert(SyncMetaEntity(
+            id = 1, lastSyncedPage = 0, lastSyncedAt = 0L,
+            isInitialBuildCompleted = false
+        ))
+        val settings = Mockito.mock(SettingsRepository::class.java)
+        Mockito.`when`(settings.backendType).thenReturn(selectedBackend)
+        val provider = Mockito.mock(RecordProvider::class.java)
+        val recording = RecordedProgram(
+            id = 55, title = "committed while switch waits", description = "",
+            startTime = "2030-01-01T00:00:00+09:00",
+            endTime = "2030-01-01T01:00:00+09:00",
+            duration = 3600.0, isPartiallyRecorded = false,
+            recordedVideo = RecordedVideo(
+                id = 55, status = "Recorded", filePath = "committed.ts",
+                recordingStartTime = "2030-01-01T00:00:00+09:00",
+                recordingEndTime = "2030-01-01T01:00:00+09:00",
+                duration = 3600.0, containerFormat = "ts",
+                videoCodec = "H264", audioCodec = "AAC"
+            )
+        )
+        val fetchStarted = CountDownLatch(1)
+        val releaseFetch = CountDownLatch(1)
+        Mockito.doAnswer { invocation ->
+            if (invocation.arguments[0] == 1) {
+                fetchStarted.countDown()
+                check(releaseFetch.await(15, TimeUnit.SECONDS)) {
+                    "sync fetch was not released"
+                }
+                RecordedApiResponse(1, listOf(recording))
+            } else {
+                RecordedApiResponse(1, emptyList())
+            }
+        }.`when`(provider).getRecordedPrograms(Mockito.anyInt(), Mockito.anyInt())
+
+        val actual = RecordSyncEngine(
+            provider, db, settings, db.aiSeriesDictionaryDao(), context
+        )
+        val initializedField = RecordSyncEngine::class.java
+            .getDeclaredField("ownerInitialized").apply { isAccessible = true }
+        val scopeField = RecordSyncEngine::class.java
+            .getDeclaredField("engineScope").apply { isAccessible = true }
+        val mutexField = RecordSyncEngine::class.java
+            .getDeclaredField("jobMutex").apply { isAccessible = true }
+        val rawJobMutex = mutexField.get(actual) as Mutex
+        val switchJob = AtomicReference<Job?>()
+        val switchWaitingAfterSnapshot = CompletableDeferred<Unit>()
+        val releaseSwitch = CompletableDeferred<Unit>()
+        mutexField.set(actual, object : Mutex by rawJobMutex {
+            override suspend fun lock(owner: Any?) {
+                if (kotlinx.coroutines.currentCoroutineContext()[Job] === switchJob.get()) {
+                    switchWaitingAfterSnapshot.complete(Unit)
+                    releaseSwitch.await()
+                }
+                rawJobMutex.lock(owner)
+            }
+        })
+        var rebooted: RecordSyncEngine? = null
+        val settingFailure = IllegalStateException("injected switch setting persistence failure")
+        val switching = async(Dispatchers.IO, start = CoroutineStart.LAZY) {
+            runCatching {
+                actual.switchBackend { throw settingFailure }
+            }.exceptionOrNull()
+        }
+        switchJob.set(switching)
+        try {
+            withTimeout(10_000L) {
+                (initializedField.get(actual) as CompletableDeferred<*>).await()
+            }
+            assertFalse(actual.recordCacheReady.value)
+            val syncing = async(Dispatchers.IO) {
+                actual.syncAllRecords(forceFullSync = false)
+            }
+            assertTrue("real initial sync must reach the upstream provider",
+                fetchStarted.await(15, TimeUnit.SECONDS))
+            switching.start()
+            withTimeout(10_000L) { switchWaitingAfterSnapshot.await() }
+
+            // At this point the switch has already snapshotted pending=true
+            // and wasReady=false. Allow the *actual* sync to finish its final
+            // owner commit before permitting the switch to stop/join it.
+            releaseFetch.countDown()
+            withTimeout(15_000L) { syncing.await() }
+            assertNull("initial sync must succeed", actual.syncProgress.value.error)
+            assertTrue("initial sync must commit a publishable owner", actual.recordCacheReady.value)
+            assertEquals(listOf(55), db.recordedProgramDao().getAllIds())
+            assertTrue(db.syncMetaDao().getSyncMeta()?.isInitialBuildCompleted == true)
+            assertFalse("successful sync must clear pending", prefs.getBoolean("pending", true))
+
+            releaseSwitch.complete(Unit)
+            val observedFailure = withTimeout(15_000L) { switching.await() }
+            assertSame("switch must reach the injected setting callback",
+                settingFailure, observedFailure)
+            assertEquals("KONOMITV", selectedBackend.value)
+            assertEquals(listOf(55), db.recordedProgramDao().getAllIds())
+            assertTrue("Room completion must survive the rejected switch",
+                db.syncMetaDao().getSyncMeta()?.isInitialBuildCompleted == true)
+
+            // Rollback must use the post-join committed state, not the stale
+            // pre-join snapshot. Verify both memory and a new Engine's view.
+            assertFalse("committed cache must not become pending after rollback",
+                prefs.getBoolean("pending", true))
+            assertTrue("failed switch must restore ready committed cache",
+                actual.recordCacheReady.value)
+            (scopeField.get(actual) as CoroutineScope).cancel()
+            val restored = RecordSyncEngine(
+                provider, db, settings, db.aiSeriesDictionaryDao(), context
+            )
+            rebooted = restored
+            withTimeout(10_000L) {
+                (initializedField.get(restored) as CompletableDeferred<*>).await()
+            }
+            assertTrue("restart must see the already committed same-backend cache",
+                restored.recordCacheReady.value)
+        } finally {
+            releaseFetch.countDown()
+            releaseSwitch.complete(Unit)
+            switching.cancel()
+            (scopeField.get(actual) as CoroutineScope).cancel()
+            rebooted?.let { (scopeField.get(it) as CoroutineScope).cancel() }
         }
     }
 
