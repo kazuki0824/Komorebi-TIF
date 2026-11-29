@@ -268,9 +268,8 @@ class RecordSyncFullSyncOwnerRegressionTest {
         assertFalse(sync.recordCacheReady.value)
         assertNotNull(sync.syncProgress.value.error)
         assertEquals(0, db.syncMetaDao().getSyncMeta()?.lastSyncedPage)
-        assertTrue("the final owner commit must fail only after Room completed",
-            db.syncMetaDao().getSyncMeta()?.isInitialBuildCompleted == true)
-        assertEquals("EDCB", prefs().getString("backend", null))
+        assertFalse(db.syncMetaDao().getSyncMeta()?.isInitialBuildCompleted == true)
+        assertNull(prefs().getString("backend", null))
     }
 
     @Test
@@ -283,8 +282,9 @@ class RecordSyncFullSyncOwnerRegressionTest {
         sync.syncAllRecords(forceFullSync = false)
         assertFalse(sync.recordCacheReady.value)
         assertNotNull(sync.syncProgress.value.error)
-        assertFalse(db.syncMetaDao().getSyncMeta()?.isInitialBuildCompleted == true)
-        assertNull(prefs().getString("backend", null))
+        assertTrue("the final owner commit must fail only after Room completed",
+            db.syncMetaDao().getSyncMeta()?.isInitialBuildCompleted == true)
+        assertEquals("EDCB", prefs().getString("backend", null))
         val rebooted = engine()
         val initialized = RecordSyncEngine::class.java.getDeclaredField("ownerInitialized")
             .apply { isAccessible = true }.get(rebooted) as CompletableDeferred<*>
