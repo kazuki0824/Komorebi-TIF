@@ -666,23 +666,46 @@ class ChannelViewModelRegressionTest {
         val latest = networkChannel("new-row").copy(programPresent = newProgram)
         val backend = MutableStateFlow("KONOMITV")
         val live = Mockito.mock(LiveProvider::class.java)
+        val oldBackendFetches = AtomicInteger()
+        val newBackendFetchStarted = CountDownLatch(1)
         Mockito.doAnswer {
-            ChannelApiResponse(terrestrial = listOf(if (backend.value == "KONOMITV") old else latest))
+            if (backend.value == "KONOMITV") {
+                oldBackendFetches.incrementAndGet()
+                ChannelApiResponse(terrestrial = listOf(old))
+            } else {
+                newBackendFetchStarted.countDown()
+                ChannelApiResponse(terrestrial = listOf(latest))
+            }
         }.`when`(live).getChannels()
         val vm = viewModel(live, backend)
         try {
             withTimeout(10_000L) {
                 vm.groupedChannels.first { it["GR"]?.singleOrNull()?.id == "old-row" }
             }
+            withTimeout(10_000L) {
+                vm.liveRows.first { it.flatMap { row -> row.channels }.any { it.channel.id == "old-row" } }
+            }
+            // The initial polling response does not prove the backend watcher
+            // has consumed its first value. Switching earlier would be
+            // mistaken for the watcher initialization, suppressing refetch.
+            awaitObservedBackend(vm, "KONOMITV")
+            val progressField = ChannelViewModel::class.java.getDeclaredField("progressUpdateJob")
+                .apply { isAccessible = true }
+            val oldProgressJob = progressField.get(vm) as Job
+            val oldFetchesBeforeProgressTick = oldBackendFetches.get()
             block.set(true)
             testDispatcher.scheduler.advanceTimeBy(15_010L)
             testDispatcher.scheduler.runCurrent()
             assertTrue("production progress updater did not recalculate old row",
                 entered.await(15, TimeUnit.SECONDS))
-            val progressField = ChannelViewModel::class.java.getDeclaredField("progressUpdateJob")
-                .apply { isAccessible = true }
-            val oldProgressJob = progressField.get(vm) as Job
+            assertTrue("blocked parsing must belong to the old progress-update coroutine",
+                oldProgressJob.children.any { it.isActive })
+            assertEquals("no polling request may consume the old getter gate",
+                oldFetchesBeforeProgressTick, oldBackendFetches.get())
             backend.value = "EDCB"
+            awaitObservedBackend(vm, "EDCB")
+            assertTrue("switch must start a new-backend provider request",
+                newBackendFetchStarted.await(15, TimeUnit.SECONDS))
             withTimeout(10_000L) {
                 vm.liveRows.first { it.flatMap { row -> row.channels }.any { it.channel.id == "new-row" } }
             }
