@@ -348,18 +348,12 @@ class EpgCanvasOverlayUiRegressionTest {
         val old = Mockito.spy(program("OLD"))
         val state = mutableStateOf<EpgUiState>(EpgUiState.Loading)
         val enteredConversion = CountDownLatch(1)
-        val loadingRendered = CountDownLatch(1)
         val releaseConversion = CountDownLatch(1)
         Mockito.doAnswer {
-            // The Default-dispatcher conversion triggers an actual UI state
-            // transition while it is in flight. The Compose callback below
-            // confirms that Loading has been composed before we release it.
             enteredConversion.countDown()
-            state.value = EpgUiState.Loading
-            check(loadingRendered.await(15, TimeUnit.SECONDS)) {
-                "Loading did not recompose while the old conversion was in flight"
+            check(releaseConversion.await(15, TimeUnit.SECONDS)) {
+                "Old conversion was not released"
             }
-            releaseConversion.countDown()
             it.callRealMethod()
         }.`when`(old).start_time
         fun success(p: EpgProgram) = EpgUiState.Success(
@@ -370,28 +364,19 @@ class EpgCanvasOverlayUiRegressionTest {
         val selection = AtomicReference<String?>()
         val focus = FocusRequester()
         try {
-            setContent(
-                state, focus,
-                onSelection = { selection.set(it.id) },
-                onUiStateObserved = { rendered ->
-                    if (rendered is EpgUiState.Loading &&
-                        enteredConversion.count == 0L) loadingRendered.countDown()
-                }
-            )
-            compose.runOnUiThread { state.value = success(old) }
-            // MainTestClock always runs on the test/main thread. The injected
-            // getter changes the real UI state and awaits a Loading composition
-            // before it releases the old Default conversion. No background
-            // thread is permitted to advance Robolectric's main looper.
-            compose.mainClock.advanceTimeByFrame()
-            // The Default-dispatcher work is scheduled asynchronously after
-            // this frame; a single-frame immediate count assertion is a race.
-            // Keep advancing Compose until the converter and Loading are both
-            // actually observed before checking the final rendered state.
+            setContent(state, focus, onSelection = { selection.set(it.id) })
+            compose.runOnIdle { state.value = success(old) }
+            // Start the actual Success-side LaunchedEffect, not a direct
+            // EpgState call. Keep the old converter blocked until Loading
+            // has recomposed and Compose has drained the main UI work.
             compose.waitUntil(10_000L) { enteredConversion.count == 0L }
-            compose.waitUntil(10_000L) { loadingRendered.count == 0L }
+            compose.runOnIdle { state.value = EpgUiState.Loading }
             compose.waitForIdle()
             compose.onNode(hasProgressBarRangeInfo(ProgressBarRangeInfo.Indeterminate)).assertExists()
+            // The old conversion is still blocked at this point; release
+            // only after the Loading transition and its effects were drained.
+            releaseConversion.countDown()
+            compose.waitForIdle()
             // A former programme must not be selectable while Loading is displayed.
             compose.runOnIdle { focus.requestFocus() }
             compose.onRoot().performKeyInput { pressKey(Key.Enter) }
