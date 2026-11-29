@@ -365,9 +365,10 @@ class EpgCanvasOverlayUiRegressionTest {
         try {
             setContent(state, focus) { selection.set(it.id) }
             compose.runOnUiThread { state.value = success(old) }
-            // Compose's test clock must be pumped while waiting for the new
-            // LaunchedEffect. Blocking the test thread on a CountDownLatch
-            // would prevent the state transition from being recomposed.
+            // Advance the frame that applies Success and starts its LaunchedEffect.
+            // The conversion itself runs on Dispatchers.Default, so do NOT call
+            // waitForIdle until that computation has been cancelled and released.
+            compose.mainClock.advanceTimeByFrame()
             compose.waitUntil(10_000L) {
                 enteredConversion.count == 0L
             }
