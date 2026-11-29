@@ -18,6 +18,8 @@ import com.beeregg2001.komorebi.data.model.EpgChannel
 import com.beeregg2001.komorebi.data.model.EpgChannelWrapper
 import com.beeregg2001.komorebi.data.model.EpgProgram
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -317,6 +319,73 @@ class EpgCanvasOverlayUiRegressionTest {
                 "Error must hide the program at verified program pixel $x,$y",
                 errorAfterEmpty.getPixel(x, y), errorAfterProgram.getPixel(x, y)
             )
+        }
+    }
+
+
+    @Test
+    fun cancelledRealCanvasConversionCannotRepaintOrReuseOldProgramsAfterLoading() {
+        val now = OffsetDateTime.parse("2030-01-04T18:30:00+09:00")
+        val channel = EpgChannel(
+            id = "GR_CANCEL", display_channel_id = "GR_CANCEL", network_id = 1,
+            service_id = 1, transport_stream_id = 2, remocon_id = 1,
+            channel_number = "101", type = "GR", name = "Conversion owner",
+            jikkyo_force = null, is_subchannel = false, is_radiochannel = false,
+            is_watchable = true
+        )
+        fun program(id: String) = EpgProgram(
+            id = id, channel_id = channel.id, network_id = 1, service_id = 1,
+            event_id = if (id == "OLD") 101 else 102,
+            title = if (id == "OLD") "Former owner programme" else "Current owner programme",
+            description = "", detail = null, start_time = now.minusMinutes(20).toString(),
+            end_time = now.plusMinutes(40).toString(), duration = 3600,
+            is_free = true, genres = null, video_type = null,
+            audio_type = null, audio_sampling_rate = null
+        )
+        val old = Mockito.spy(program("OLD"))
+        val enteredConversion = CountDownLatch(1)
+        val releaseConversion = CountDownLatch(1)
+        Mockito.doAnswer {
+            enteredConversion.countDown()
+            check(releaseConversion.await(15, TimeUnit.SECONDS))
+            it.callRealMethod()
+        }.`when`(old).start_time
+        fun success(p: EpgProgram) = EpgUiState.Success(
+            data = listOf(EpgChannelWrapper(channel, listOf(p))),
+            logoUrls = emptyList(), mirakurunIp = "", mirakurunPort = "",
+            targetTime = now
+        )
+        val state = mutableStateOf<EpgUiState>(success(old))
+        val selection = AtomicReference<String?>()
+        val focus = FocusRequester()
+        try {
+            setContent(state, focus) { selection.set(it.id) }
+            assertTrue(
+                "the real canvas LaunchedEffect must enter the old programme conversion",
+                enteredConversion.await(15, TimeUnit.SECONDS)
+            )
+            // This is the production key change that cancels the previous
+            // LaunchedEffect before its Loading branch clears EpgState.
+            compose.runOnUiThread { state.value = EpgUiState.Loading }
+            compose.onNode(hasProgressBarRangeInfo(ProgressBarRangeInfo.Indeterminate)).assertExists()
+            releaseConversion.countDown()
+            compose.waitForIdle()
+            // A former programme must not be selectable while Loading is displayed.
+            compose.runOnIdle { focus.requestFocus() }
+            compose.onRoot().performKeyInput { pressKey(Key.Enter) }
+            assertEquals("stale cancelled conversion must remain unselectable", null, selection.get())
+
+            // Same channel/date/type and the same number of programmes: if a
+            // stale conversion filled the old EpgState cache, the new Success
+            // would incorrectly reuse the former programme.
+            compose.runOnIdle { state.value = success(program("NEW")) }
+            compose.waitForIdle()
+            compose.runOnIdle { focus.requestFocus() }
+            compose.onRoot().performKeyInput { pressKey(Key.Enter) }
+            compose.waitUntil(10_000L) { selection.get() != null }
+            assertEquals("new Success must not reuse the cancelled old cache", "NEW", selection.get())
+        } finally {
+            releaseConversion.countDown()
         }
     }
 
