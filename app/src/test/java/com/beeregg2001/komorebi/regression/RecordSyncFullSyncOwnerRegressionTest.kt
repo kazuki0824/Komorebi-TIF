@@ -220,23 +220,32 @@ class RecordSyncFullSyncOwnerRegressionTest {
     }
 
 
-    private fun engineWithFailingOwnerCommit(failAt: Int): RecordSyncEngine {
+    private fun engineWithFailingOwnerCommit(failAt: Int? = null, rejectFirstOwnerPublication: Boolean = false): RecordSyncEngine {
         val original = prefs()
         val commitCalls = AtomicInteger()
         val intercepted = object : SharedPreferences by original {
             override fun edit(): SharedPreferences.Editor {
                 val underlying = original.edit()
+                var writtenBackend: String? = null
+                var writtenPending: Boolean? = null
                 return object : SharedPreferences.Editor by underlying {
                     override fun putString(key: String?, value: String?): SharedPreferences.Editor {
+                        if (key == "backend") writtenBackend = value
                         underlying.putString(key, value)
                         return this
                     }
                     override fun putBoolean(key: String?, value: Boolean): SharedPreferences.Editor {
+                        if (key == "pending") writtenPending = value
                         underlying.putBoolean(key, value)
                         return this
                     }
                     override fun commit(): Boolean {
-                        if (commitCalls.incrementAndGet() == failAt) return false
+                        val nth = commitCalls.incrementAndGet()
+                        if (failAt != null && nth == failAt) return false
+                        if (rejectFirstOwnerPublication &&
+                            writtenBackend == selection.value && writtenPending == false &&
+                            db.syncMetaDao().getSyncMeta()?.isInitialBuildCompleted != true
+                        ) return false
                         return underlying.commit()
                     }
                 }
@@ -265,16 +274,39 @@ class RecordSyncFullSyncOwnerRegressionTest {
 
     @Test
     fun failurePersistingOwnerImmediatelyBeforePublicationMustRemainUnreadyOnRestart() = runBlocking {
-        val sync = engineWithFailingOwnerCommit(2)
+        // Fail the first attempt to persist the selected backend with pending=false
+        // while Room still records an incomplete build. The predicate names the
+        // publication boundary instead of assuming the second commit is decisive.
+        val sync = engineWithFailingOwnerCommit(rejectFirstOwnerPublication = true)
         sync.syncAllRecords(forceFullSync = false)
         assertFalse(sync.recordCacheReady.value)
         assertNotNull(sync.syncProgress.value.error)
+        assertFalse(db.syncMetaDao().getSyncMeta()?.isInitialBuildCompleted == true)
+        assertNull(prefs().getString("backend", null))
         val rebooted = engine()
         val initialized = RecordSyncEngine::class.java.getDeclaredField("ownerInitialized")
             .apply { isAccessible = true }.get(rebooted) as CompletableDeferred<*>
         withTimeout(10_000L) { initialized.await() }
-        assertFalse("commit failure must never appear as trusted after restart",
+        assertFalse("failed ownership persistence must remain private after restart",
             rebooted.recordCacheReady.value)
+
+        // Positive control: the exact same owner can be published after an
+        // actual successful fetch and owner commit, including a fresh reboot.
+        Mockito.doReturn(RecordedApiResponse(
+            total = 1, recordedPrograms = listOf(remoteRecord(55, "EDCB owned"))
+        )).`when`(provider).getRecordedPrograms(Mockito.anyInt(), Mockito.anyInt())
+        val successful = engine()
+        successful.syncAllRecords(forceFullSync = false)
+        assertEquals("EDCB", prefs().getString("backend", null))
+        assertFalse(prefs().getBoolean("pending", true))
+        assertEquals(listOf(55), db.recordedProgramDao().getAllIds())
+        assertTrue(db.syncMetaDao().getSyncMeta()?.isInitialBuildCompleted == true)
+        assertTrue(successful.recordCacheReady.value)
+        val rebootedAfterSuccess = engine()
+        val ready = RecordSyncEngine::class.java.getDeclaredField("ownerInitialized")
+            .apply { isAccessible = true }.get(rebootedAfterSuccess) as CompletableDeferred<*>
+        withTimeout(10_000L) { ready.await() }
+        assertTrue(rebootedAfterSuccess.recordCacheReady.value)
     }
 
 
