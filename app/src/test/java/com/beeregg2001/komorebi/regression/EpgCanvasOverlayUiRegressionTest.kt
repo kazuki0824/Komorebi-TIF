@@ -365,10 +365,12 @@ class EpgCanvasOverlayUiRegressionTest {
         try {
             setContent(state, focus) { selection.set(it.id) }
             compose.runOnUiThread { state.value = success(old) }
-            assertTrue(
-                "the real canvas LaunchedEffect must enter the old programme conversion",
-                enteredConversion.await(15, TimeUnit.SECONDS)
-            )
+            // Compose's test clock must be pumped while waiting for the new
+            // LaunchedEffect. Blocking the test thread on a CountDownLatch
+            // would prevent the state transition from being recomposed.
+            compose.waitUntil(10_000L) {
+                enteredConversion.count == 0L
+            }
             // This is the production key change that cancels the previous
             // LaunchedEffect before its Loading branch clears EpgState.
             compose.runOnUiThread { state.value = EpgUiState.Loading }
