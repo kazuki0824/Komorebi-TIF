@@ -432,7 +432,14 @@ class EpgViewModelGenerationRegressionTest {
             assertTrue("unselected BS request must not cancel active GR", active.isActive)
             release.complete(Unit)
             withTimeout(10_000L) { active.join() }
-            assertTrue(viewModel.uiState is EpgUiState.Success)
+            // The fetch job only schedules the independently launched sliceJob.
+            // Wait for actual UI publication before asserting the GR result.
+            withTimeout(10_000L) { job("sliceJob").join() }
+            val published = viewModel.uiState as EpgUiState.Success
+            assertTrue(
+                "unselected BS must not suppress the nonempty GR result",
+                published.data.flatMap { it.programs }.any { it.title == "GR in flight" }
+            )
         } finally { release.complete(Unit) }
     }
 
