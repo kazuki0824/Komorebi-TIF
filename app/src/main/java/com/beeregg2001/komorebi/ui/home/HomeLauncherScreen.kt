@@ -256,8 +256,6 @@ fun HomeLauncherScreen(
             }
         }
     }
-    // 帰属付き視聴履歴は録画一覧キャッシュの構築途中も再生候補として表示する。
-    // TIFでは録画機能自体がないので非表示を維持する。
     LaunchedEffect(backendType, groupedChannels.keys) {
         // 全backendで実際に公開された局の種別から選ぶ。共通BS等は維持する。
         val candidateTypes = LiveChannelCategories.epgTypes(backendType)
@@ -979,7 +977,7 @@ fun HomeLauncherScreen(
                     when (currentTabLabel) {
                         "ホーム" -> HomeContents(
                             lastWatchedChannels = translatedLastChannels,
-                            watchHistory = if (backendType == "TIF") emptyList() else displayedHistory,
+                            watchHistory = displayedHistory,
                             hotChannels = ui.hotChannels,
                             upcomingReserves = if (backendType == "TIF") emptyList() else ui.upcomingReserves,
                             genrePickup = ui.genrePickup,
@@ -1085,7 +1083,7 @@ fun HomeLauncherScreen(
                                 konomiIp = konomiIp,
                                 konomiPort = konomiPort,
                                 timeFormat = timeFormat,
-                                watchHistory = if (backendType == "TIF") emptyList() else displayedHistory,
+                                watchHistory = displayedHistory,
                                 aiFocusReturnTick = if (currentTabLabel == "ビデオ") aiFocusReturnTick else 0,
                                 onAiReturnConsumed = onAiReturnConsumed,
                                 isTifMode = backendType == "TIF"

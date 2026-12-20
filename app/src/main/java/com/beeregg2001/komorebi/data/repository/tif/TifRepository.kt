@@ -62,6 +62,9 @@ object TifInput {
             .sortedBy { label(context, it) }
     }
 
+    fun logoId(id: String, displayId: String): String =
+        if (id.startsWith(CHANNEL_PREFIX) || id.startsWith(PASSTHROUGH_PREFIX)) id else displayId
+
     fun channelId(inputId: String, rowId: Long): String =
         CHANNEL_PREFIX + rowId + ":" + Uri.encode(inputId)
 
@@ -504,7 +507,7 @@ class TifRepository @Inject constructor(
      */
     override suspend fun getChannelLogoUrl(channelId: String): String = withContext(Dispatchers.IO) {
         // HDMI等のパススルー入力にはチャンネルロゴURIを割り当てない。
-        if (!hasListingsPermission()) return@withContext ""
+        if (!channelId.startsWith("tif:channel:") || !hasListingsPermission()) return@withContext ""
         val target = TifInput.resolveTarget(context, channelId) ?: return@withContext ""
         val logoUri = TvContract.buildChannelLogoUri(target.channelUri)
         try {

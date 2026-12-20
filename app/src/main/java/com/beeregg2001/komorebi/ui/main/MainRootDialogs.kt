@@ -260,7 +260,6 @@ fun MainRootDialogs(
         ProgramDetailScreen(
             program = state.epgSelectedProgram!!,
             mode = ProgramDetailMode.EPG,
-            recordingAvailable = canRecord,
             isTifBackend = state.backendType == "TIF",
             isReserved = relatedReserve != null,
             onPlayClick = {

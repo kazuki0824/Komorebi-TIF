@@ -225,7 +225,7 @@ class RecordSyncEngine @Inject constructor(
         updateDictionaryProgress(epoch) { SyncProgress(isSyncing = false) }
     }
 
-    /** 切替先が視聴専用TIFなら、録画DBと同期メタデータに一切触れない。 */
+    /** 視聴専用のTIFを選択中は録画の再同期を開始しない。 */
     fun launchSyncAllRecords(forceFullSync: Boolean = false) {
         if (!forceFullSync && syncMutex.isLocked) {
             Log.i(TAG, "launchSyncAllRecords: sync already running. Skipping.")
@@ -239,7 +239,6 @@ class RecordSyncEngine @Inject constructor(
         engineScope.launch { smartSync() }
     }
 
-    /** バックエンド切替前に進行中の録画DB書込みを終了させる。 */
     /**
      * 録画DBへの書込みとbackend切替を直列化する。
      * 待機ジョブもswitchingBackendを検査し、旧backendでの新規開始を禁止する。
@@ -623,8 +622,7 @@ class RecordSyncEngine @Inject constructor(
                 if (!switchingBackend && settingsRepository.backendType.first() != "TIF" &&
                     dictionaryJob?.isActive != true) {
                     dictionaryJob = engineScope.launch {
-                        if (!switchingBackend && settingsRepository.backendType.first() != "TIF")
-                            startDictionaryResolutionLoop()
+                        startDictionaryResolutionLoop()
                     }
                 }
             }
@@ -738,8 +736,7 @@ class RecordSyncEngine @Inject constructor(
                     if (!switchingBackend && settingsRepository.backendType.first() != "TIF" &&
                         dictionaryJob?.isActive != true) {
                         dictionaryJob = engineScope.launch {
-                            if (!switchingBackend && settingsRepository.backendType.first() != "TIF")
-                                startDictionaryResolutionLoop()
+                            startDictionaryResolutionLoop()
                         }
                     } else {
                         Log.i(TAG, "smartSync: dictionary already running or backend switching.")

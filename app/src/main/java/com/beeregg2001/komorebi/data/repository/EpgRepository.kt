@@ -68,6 +68,8 @@ class EpgRepository @Inject constructor(
     private val memoryCache = ConcurrentHashMap<String, List<EpgChannelWrapper>>()
     private val coverage = ConcurrentHashMap<String, Pair<Long, Long>>()
     private val cacheRequestCounter = AtomicLong()
+    // 先読み・ホーム・番組表でキャッシュは共用するが、表示の世代は画面ごとに管理する。
+    private val latestDisplayRequest = ConcurrentHashMap<String, Long>()
     private val latestCacheRequest = ConcurrentHashMap<String, Long>()
     private val cacheWriteLocks = ConcurrentHashMap<String, Mutex>()
 
@@ -77,17 +79,14 @@ class EpgRepository @Inject constructor(
 
     private suspend fun publishNetworkCacheIfCurrent(
         key: String, backend: String, requestId: Long,
-        channels: List<EpgChannelWrapper>, start: Long, end: Long, persist: Boolean
+        channels: List<EpgChannelWrapper>, persist: Boolean
     ): Boolean {
         val lock = cacheWriteLocks.getOrPut(key) { Mutex() }
         lock.lock()
         try {
             if (latestCacheRequest[key] != requestId ||
                 settingsRepository.backendType.first() != backend) return false
-            synchronized(coverage) {
-                memoryCache[key] = channels
-                coverage[key] = start to end
-            }
+            memoryCache[key] = channels
             if (persist) saveToFileCache(key, channels)
             return true
         } finally {
@@ -298,20 +297,12 @@ class EpgRepository @Inject constructor(
      * 重複する区間は照会発行順で判定し、後から返った旧応答で巻き戻さない。
      * 不足する区間は古い広域照会から補完できる。
      */
-    private suspend fun cacheEpg(
-        cacheKey: String, backend: String, start: Long, end: Long,
+    private suspend fun cacheTifEpg(
+        cacheKey: String, start: Long, end: Long,
         channels: List<EpgChannelWrapper>, expectedRevision: Long,
         requestSequence: Long = 0L, failedIds: Set<String> = emptySet(),
         cutoff: Long = System.currentTimeMillis() - 24L * 60L * 60L * 1000L
     ): List<EpgChannelWrapper>? = withContext(Dispatchers.Default) {
-        if (backend != TifInput.BACKEND_TYPE) {
-            synchronized(coverage) {
-                memoryCache[cacheKey] = channels
-                coverage[cacheKey] = start to end
-            }
-            return@withContext channels
-        }
-
         if (end <= cutoff) return@withContext channels
 
         fun time(value: String, invalid: Long): Long =
@@ -358,8 +349,9 @@ class EpgRepository @Inject constructor(
                 val newerFailures = retry.filter { it.sequence > requestSequence }
                     .map { it.from to it.to }
                 // 成功の旧応答でも新しい失敗の再試行義務を消してはならない。
+                val retryWrite = subtractWindows(start, end, protected + newerFailures)
                 val writable = if (id in failedIds || id !in incomingById) emptyList()
-                    else subtractWindows(start, end, protected + newerFailures)
+                    else retryWrite
 
                 val oldPrograms = previous?.programs.orEmpty().filter {
                     time(it.end_time, Long.MIN_VALUE) > cutoff
@@ -393,7 +385,6 @@ class EpgRepository @Inject constructor(
                         } else acc.add(window)
                         acc
                     }
-                val retryWrite = subtractWindows(start, end, protected + newerFailures)
                 val remainingRetry = retry.flatMap { item ->
                     if (item.sequence > requestSequence) listOf(item)
                     else subtractWindows(item.from, item.to,
@@ -652,7 +643,6 @@ class EpgRepository @Inject constructor(
     ) {
         val requestBackend = settingsRepository.backendType.first()
         val cacheKey = requestBackend + "_" + channelType
-        val requestId = if (requestBackend == TifInput.BACKEND_TYPE) 0L else beginCacheRequest(cacheKey)
         val requestRevision = tifCacheRevision.get()
         if (requestBackend == TifInput.BACKEND_TYPE) {
             val alreadyCovered = tifRangeCovered(cacheKey, startTime.toInstant().toEpochMilli(),
@@ -663,14 +653,14 @@ class EpgRepository @Inject constructor(
                 (memoryCache[cacheKey]?.isNotEmpty() == true ||
                     isRecentlyPublishedTif(cacheKey))) return
         } else if (memoryCache.containsKey(cacheKey)) return
+        val requestId = if (requestBackend == TifInput.BACKEND_TYPE) 0L else beginCacheRequest(cacheKey)
 
         var isFreshCacheAvailable = false
 
         // ★修正: DBではなくファイルから読み込む
         val cachedData = if (requestBackend == TifInput.BACKEND_TYPE) null else readFromFileCache(cacheKey)
         if (cachedData != null) {
-            if (!publishNetworkCacheIfCurrent(cacheKey, requestBackend, requestId, cachedData,
-                    startTime.toInstant().toEpochMilli(), endTime.toInstant().toEpochMilli(), false)) return
+            if (!publishNetworkCacheIfCurrent(cacheKey, requestBackend, requestId, cachedData, false)) return
 
             val oneDayLater = System.currentTimeMillis() + (24 * 60 * 60 * 1000)
             val isFresh = cachedData.flatMap { it.programs }.any {
@@ -707,11 +697,10 @@ class EpgRepository @Inject constructor(
                 (requestBackend == TifInput.BACKEND_TYPE &&
                  requestRevision != tifCacheRevision.get())) return
             if (requestBackend == TifInput.BACKEND_TYPE) {
-                cacheEpg(cacheKey, requestBackend, startTime.toInstant().toEpochMilli(),
+                cacheTifEpg(cacheKey, startTime.toInstant().toEpochMilli(),
                     endTime.toInstant().toEpochMilli(), channels, requestRevision,
                     fetched?.sequence ?: 0L, snapshot?.failedChannelIds.orEmpty())
-            } else publishNetworkCacheIfCurrent(cacheKey, requestBackend, requestId, channels,
-                startTime.toInstant().toEpochMilli(), endTime.toInstant().toEpochMilli(), true)
+            } else publishNetworkCacheIfCurrent(cacheKey, requestBackend, requestId, channels, true)
 
         } catch (e: Exception) {
             if (e is CancellationException) throw e
@@ -725,10 +714,34 @@ class EpgRepository @Inject constructor(
         startTime: OffsetDateTime,
         endTime: OffsetDateTime,
         channelType: String
+    ): Flow<Result<List<EpgChannelWrapper>>> =
+        epgDataStream(startTime, endTime, channelType, "guide")
+
+    @OptIn(UnstableApi::class)
+    @RequiresApi(Build.VERSION_CODES.O)
+    fun getHomeEpgDataStream(
+        startTime: OffsetDateTime,
+        endTime: OffsetDateTime,
+        channelType: String
+    ): Flow<Result<List<EpgChannelWrapper>>> =
+        epgDataStream(startTime, endTime, channelType, "home")
+
+    @OptIn(UnstableApi::class)
+    @RequiresApi(Build.VERSION_CODES.O)
+    private fun epgDataStream(
+        startTime: OffsetDateTime,
+        endTime: OffsetDateTime,
+        channelType: String,
+        screen: String
     ): Flow<Result<List<EpgChannelWrapper>>> = flow {
         val requestBackend = settingsRepository.backendType.first()
         val cacheKey = requestBackend + "_" + channelType
         val requestId = if (requestBackend == TifInput.BACKEND_TYPE) 0L else beginCacheRequest(cacheKey)
+        val displayKey = "${screen}_$cacheKey"
+        if (requestBackend != TifInput.BACKEND_TYPE) latestDisplayRequest.merge(displayKey, requestId, ::maxOf)
+        suspend fun currentDisplay() = latestDisplayRequest[displayKey] == requestId &&
+            settingsRepository.backendType.first() == requestBackend
+
         val requestRevision = tifCacheRevision.get()
         if (settingsRepository.backendType.first() != requestBackend) return@flow
         // TIF番組は取得時の可視性を確認した結果のみ表示する。旧メモリは先出ししない。
@@ -744,8 +757,8 @@ class EpgRepository @Inject constructor(
             val cachedData = if (requestBackend == TifInput.BACKEND_TYPE)
                 null else readFromFileCache(cacheKey)
             if (cachedData != null) {
-                if (!publishNetworkCacheIfCurrent(cacheKey, requestBackend, requestId, cachedData,
-                        startTime.toInstant().toEpochMilli(), endTime.toInstant().toEpochMilli(), false)) return@flow
+                publishNetworkCacheIfCurrent(cacheKey, requestBackend, requestId, cachedData, false)
+                if (!currentDisplay()) return@flow
                 emit(Result.success(cachedData))
                 emittedSuccess = true
             }
@@ -808,13 +821,13 @@ class EpgRepository @Inject constructor(
                 return@flow
             }
             val published = if (requestBackend == TifInput.BACKEND_TYPE) {
-                cacheEpg(cacheKey, requestBackend,
+                cacheTifEpg(cacheKey,
                     startTime.toInstant().toEpochMilli(), endTime.toInstant().toEpochMilli(),
                     channels, requestRevision, fetched?.sequence ?: 0L,
                     snapshot?.failedChannelIds.orEmpty(), cutoff = cacheCutoff) ?: return@flow
             } else {
-                if (!publishNetworkCacheIfCurrent(cacheKey, requestBackend, requestId, channels,
-                        startTime.toInstant().toEpochMilli(), endTime.toInstant().toEpochMilli(), false)) return@flow
+                publishNetworkCacheIfCurrent(cacheKey, requestBackend, requestId, channels, false)
+                if (!currentDisplay()) return@flow
                 channels
             }
             if (settingsRepository.backendType.first() != requestBackend ||
@@ -896,8 +909,7 @@ class EpgRepository @Inject constructor(
             // TIFは旧メモリキャッシュを成功送信しない。既存値の有無と関係なく失敗を通知する。
             if (!emittedSuccess &&
                 (requestBackend == TifInput.BACKEND_TYPE ||
-                    (latestCacheRequest[cacheKey] == requestId &&
-                        settingsRepository.backendType.first() == requestBackend))) emit(Result.failure(e))
+                    currentDisplay())) emit(Result.failure(e))
         }
     }
 

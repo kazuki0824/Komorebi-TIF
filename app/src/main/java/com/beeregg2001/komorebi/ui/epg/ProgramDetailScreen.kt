@@ -54,7 +54,6 @@ fun ProgramDetailScreen(
     mode: ProgramDetailMode = ProgramDetailMode.EPG,
     isReserved: Boolean = false,
     isReadOnly: Boolean = false,
-    recordingAvailable: Boolean = true,
     isTifBackend: Boolean = false,
     onPlayClick: (EpgProgram) -> Unit = {},
     onRecordClick: (EpgProgram) -> Unit = {},
@@ -220,10 +219,9 @@ fun ProgramDetailScreen(
                                 )
                             }
 
-                            if (!recordingAvailable) {
+                            if (isTifBackend) {
                                 Text(
-                                    if (isTifBackend) "TIFでは録画・予約に対応していません。視聴は利用できます。"
-                                    else "録画・予約は利用できません。視聴は利用できます。",
+                                    "TIFでは録画・予約に対応していません。視聴は利用できます。",
                                     color = colors.textSecondary
                                 )
                             } else if (isReserved) {
@@ -297,10 +295,9 @@ fun ProgramDetailScreen(
                             }
 
                         } else if (isFuture) {
-                            if (!recordingAvailable) {
+                            if (isTifBackend) {
                                 Text(
-                                    if (isTifBackend) "TIFでは録画・予約に対応していません。"
-                                    else "録画・予約は利用できません。",
+                                    "TIFでは録画・予約に対応していません。",
                                     color = colors.textSecondary,
                                     modifier = Modifier
                                         .focusRequester(initialFocusRequester)

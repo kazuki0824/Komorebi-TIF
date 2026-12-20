@@ -431,6 +431,7 @@ class ChannelViewModel @Inject constructor(
     }
 
     suspend fun getChannelLogoUrl(channelId: String): String {
+        if (channelId.startsWith("tif:")) return liveProvider.getChannelLogoUrl(channelId)
         logoCache[channelId]?.let { return it }
         return liveProvider.getChannelLogoUrl(channelId).also {
             logoCache[channelId] = it
