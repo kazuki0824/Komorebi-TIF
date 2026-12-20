@@ -243,7 +243,7 @@ class HomeViewModel @Inject constructor(
 
             val allPrograms = types.map { type ->
                 async {
-                    epgRepository.getEpgDataStream(startSearch, endSearch, type)
+                    epgRepository.getHomeEpgDataStream(startSearch, endSearch, type)
                         .take(1)
                         .map { it.getOrNull() ?: emptyList() }
                         .firstOrNull() ?: emptyList()
@@ -349,7 +349,7 @@ class HomeViewModel @Inject constructor(
                 start.isAfter(targetDateStart) && start.isBefore(targetDateEnd)
             }.map { (prog, channel) ->
 
-                val logoUrl = liveProvider.getChannelLogoUrl(channel.display_channel_id)
+                val logoUrl = liveProvider.getChannelLogoUrl(TifInput.logoId(channel.id, channel.display_channel_id))
 
                 BaseballGameInfo(
                     program = prog,

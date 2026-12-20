@@ -34,7 +34,7 @@ data class Channel(
     @SerializedName("remocon_id") val remocon_Id: Int,
     @SerializedName("jikkyo_force") val jikkyoForce: Int? = null // ★追加
 ) {
-    // ★追加: どのバックエンドでも変わらない全国共通の識別子
+    // TIFは入力と行を含む完全ID、ネットワーク局はONIDとSIDで識別する。
     val uniqueId: String get() = if (id.startsWith("tif:")) id else "${networkId}_${serviceId}"
 }
 

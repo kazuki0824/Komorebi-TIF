@@ -189,7 +189,6 @@ fun MainRootScreen(
             if (state.selectedSmbItem == null) {
                 state.selectedProgram = null
                 state.lastSelectedProgramId = null
-                state.isReturningFromPlayer = false
             }
             state.selectedChannel = null
             state.lastSelectedChannelId = null

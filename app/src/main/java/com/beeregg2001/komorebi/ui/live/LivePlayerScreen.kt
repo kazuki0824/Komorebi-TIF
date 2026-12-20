@@ -150,8 +150,8 @@ fun LivePlayerScreen(
 @Composable
 private fun NetworkLivePlayerScreen(
     channel: Channel,
-    initialQuality: String = "1080p-60fps",
-    isBaseballMode: Boolean = false,
+    initialQuality: String,
+    isBaseballMode: Boolean,
     isMiniListOpen: Boolean,
     onMiniListToggle: (Boolean) -> Unit,
     showOverlay: Boolean,
@@ -165,14 +165,14 @@ private fun NetworkLivePlayerScreen(
     onChannelSelect: (Channel) -> Unit,
     onBackPressed: () -> Unit,
     onShowToast: (String) -> Unit,
-    isPiPMode: Boolean = false,
-    onPiPRequested: () -> Unit = {},
+    isPiPMode: Boolean,
+    onPiPRequested: () -> Unit,
     onOpenGuide: () -> Unit,
-    channelViewModel: ChannelViewModel = hiltViewModel(),
-    reserveViewModel: ReserveViewModel = hiltViewModel(),
-    settingsViewModel: SettingsViewModel = hiltViewModel(),
-    livePlayerViewModel: LivePlayerViewModel = hiltViewModel(),
-    timeFormat: String = "24H"
+    channelViewModel: ChannelViewModel,
+    reserveViewModel: ReserveViewModel,
+    settingsViewModel: SettingsViewModel,
+    livePlayerViewModel: LivePlayerViewModel,
+    timeFormat: String
 ) {
     val uiContext = LocalContext.current
     val colors = KomorebiTheme.colors

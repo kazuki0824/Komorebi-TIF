@@ -1,5 +1,6 @@
 package com.beeregg2001.komorebi.viewmodel
 
+import com.beeregg2001.komorebi.data.repository.tif.TifInput
 import android.content.Context
 import android.os.Build
 import androidx.annotation.OptIn
@@ -329,14 +330,6 @@ class EpgViewModel @OptIn(UnstableApi::class)
         }
     }
 
-    fun preloadEpgDataForSearch(availableTypes: List<String>) {
-        preloadJob?.cancel()
-        preloadJob = viewModelScope.launch {
-            val backend = settingsRepository.backendType.first()
-            preloadEpgDataForSearchNow(availableTypes.filter { it in LiveChannelCategories.epgTypes(backend) })
-        }
-    }
-
     private fun loadInitialData() {
         viewModelScope.launch {
             combine(
@@ -578,7 +571,7 @@ class EpgViewModel @OptIn(UnstableApi::class)
 
     @OptIn(UnstableApi::class)
     suspend fun getLogoUrl(channel: EpgChannel): String {
-        return liveProvider.getChannelLogoUrl(channel.display_channel_id)
+        return liveProvider.getChannelLogoUrl(TifInput.logoId(channel.id, channel.display_channel_id))
     }
 
     fun updateBroadcastingType(type: String) {
