@@ -44,8 +44,9 @@ import java.util.concurrent.TimeUnit
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class EpgInFlightBackendRegressionTest {
-    private val start = OffsetDateTime.parse("2026-12-01T04:00:00+09:00")
-    private val end = OffsetDateTime.parse("2026-12-02T04:00:00+09:00")
+    // Reopening the file skips the provider only when a program starts over 24 hours ahead.
+    private val start = OffsetDateTime.now().plusDays(2).withNano(0)
+    private val end = start.plusDays(1)
     private val programs = listOf(epgFixture("konomi", "Original EPG program", start))
 
     private data class Fixture(
