@@ -70,6 +70,7 @@ class VideoPlayerSessionBackendUiRegressionTest {
         Mockito.`when`(vm.isQualitiesLoaded).thenReturn(MutableStateFlow(false))
         Mockito.`when`(vm.perProgramExcludedQualities)
             .thenReturn(MutableStateFlow(emptySet()))
+        Mockito.`when`(vm.perProgramExcludedEncodings).thenReturn(MutableStateFlow(emptySet()))
         Mockito.doReturn(emptyList<ArchivedComment>()).`when`(vm).getArchivedComments(99)
 
         backend = MutableStateFlow("KONOMITV")
@@ -78,6 +79,7 @@ class VideoPlayerSessionBackendUiRegressionTest {
         Mockito.`when`(settings.backendType).thenReturn(backend)
         Mockito.`when`(settings.confirmedBackendType).thenReturn(confirmed)
         Mockito.`when`(settings.videoQuality).thenReturn(MutableStateFlow("720p"))
+        Mockito.`when`(settings.videoEncoding).thenReturn(MutableStateFlow(""))
         Mockito.`when`(settings.playerUiMode).thenReturn(MutableStateFlow("NORMAL"))
         Mockito.`when`(settings.autoCmSkip).thenReturn(MutableStateFlow("OFF"))
         Mockito.`when`(settings.commentSpeed).thenReturn(MutableStateFlow("1.0"))

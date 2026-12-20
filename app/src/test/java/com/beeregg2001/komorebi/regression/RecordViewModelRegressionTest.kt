@@ -104,6 +104,7 @@ class RecordViewModelRegressionTest {
         selectedSettings = settings
         ownerBackend = MutableStateFlow("KONOMITV")
         Mockito.`when`(settings.backendType).thenReturn(ownerBackend)
+        Mockito.`when`(settings.isInitialized).thenReturn(flowOf(true))
         Mockito.`when`(settings.defaultRecordListView).thenReturn(flowOf("LIST"))
         Mockito.`when`(settings.epgStationIp).thenReturn(flowOf("127.0.0.1"))
         Mockito.`when`(settings.epgStationPort).thenReturn(flowOf("8888"))
