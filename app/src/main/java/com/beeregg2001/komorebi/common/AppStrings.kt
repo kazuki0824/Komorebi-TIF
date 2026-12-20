@@ -136,6 +136,7 @@ object AppStrings {
     const val TOAST_SOURCE_SWITCHED = "ソース切替"
     const val TOAST_SUBTITLE_CHANGED = "字幕: %s"
     const val TOAST_COMMENT_CHANGED = "実況: %s"
+    const val TOAST_ENCODING_CHANGED = "エンコード: %s"
     const val TOAST_QUALITY_CHANGED = "画質: %s"
 
     // 各種状態・ラベル
@@ -217,6 +218,55 @@ object AppStrings {
     const val SETTINGS_INPUT_CF_CLIENT_ID = "Cloudflare Access Client ID"
     const val SETTINGS_INPUT_CF_CLIENT_SECRET = "Cloudflare Access Client Secret"
     const val SETTINGS_VALUE_CF_SET = "設定済み"
+
+    // ★ 追加: リモコンキーの割り当て (項目5 段階5)
+    const val SETTINGS_CATEGORY_KEY_BINDING = "リモコンキー"
+    const val KEY_BINDING_SECTION_LIVE = "ライブ視聴"
+    const val KEY_BINDING_SECTION_VIDEO = "録画再生"
+    const val KEY_BINDING_SECTION_DIAGNOSTIC = "キーコードの確認"
+    const val KEY_BINDING_RESET_ALL = "すべて既定に戻す"
+    const val KEY_BINDING_RESET_ALL_TITLE = "キーの割り当てをすべて既定に戻しますか？"
+    const val KEY_BINDING_RESET_ALL_MESSAGE = "お使いのリモコンに合わせて変更した割り当てが、すべて最初の状態に戻ります。"
+    const val KEY_BINDING_RESET_ALL_BUTTON = "既定に戻す"
+    const val KEY_BINDING_LAST_UNASSIGNED = "最後に押された未割当キー"
+    const val KEY_BINDING_LAST_UNASSIGNED_NONE = "まだありません"
+    const val KEY_BINDING_UNASSIGNED = "未割り当て"
+
+    // 割り当てダイアログ
+    const val KEY_BINDING_DIALOG_MESSAGE = "割り当てたいキーを押してください。"
+    const val KEY_BINDING_DIALOG_HINT = "戻るキーを押すと取り消します。"
+    const val KEY_BINDING_DIALOG_CURRENT = "現在の割り当て"
+    const val KEY_BINDING_DIALOG_RESET = "既定に戻す"
+    const val KEY_BINDING_CONFLICT_TITLE = "このキーは別の操作に使われています"
+    const val KEY_BINDING_CONFLICT_MESSAGE = "「%s」に割り当てられています。こちらへ移してよろしいですか？"
+    const val KEY_BINDING_CONFLICT_BUTTON = "移す"
+    const val KEY_BINDING_ASSIGNED_TOAST = "「%s」に %s を割り当てました"
+    const val KEY_BINDING_RESET_TOAST = "「%s」を既定に戻しました"
+
+    // ★ 追加: HTTPS の証明書検証に関する設定 (Issue #136)
+    const val SETTINGS_SECTION_SECURITY = "セキュリティ"
+    const val SETTINGS_ITEM_ALLOW_SELF_SIGNED = "自己署名証明書を許可する"
+    const val SETTINGS_ITEM_ALLOW_SELF_SIGNED_DISABLED = "Cloudflare Access 利用中は変更できません"
+    const val CERT_NOTICE_TITLE = "HTTPS接続について"
+    const val CERT_NOTICE_MESSAGE = "HTTPSで接続するとき、サーバーの証明書を確認するようになりました。\n\n" +
+        "KonomiTV・EDCB・EPGStation に問題なく接続できていれば、何もする必要はありません。\n\n" +
+        "もし接続できない場合は、サーバーが自己署名証明書を使っている可能性があります。" +
+        "設定 > セキュリティ の「自己署名証明書を許可する」をONにしてから、アプリを再起動してください。\n\n" +
+        "※1.1.x までは証明書を確認せずに接続していました。"
+    const val CERT_NOTICE_CONFIRM = "閉じる"
+    const val CERT_CONFIRM_ON_TITLE = "自己署名証明書を許可しますか？"
+    const val CERT_CONFIRM_ON_MESSAGE = "サーバーの証明書を確認せずに接続するようになります。" +
+        "自己署名証明書を使っているサーバーへ接続できるようになりますが、" +
+        "通信相手が本物かを確かめられなくなります。信頼できるネットワークでのみ有効にしてください。"
+    const val CERT_CONFIRM_ON_BUTTON = "有効にする"
+
+    // 設定変更を反映するための再起動の確認。
+    // OkHttpClient は組み立てる時点で証明書の扱いが決まるため、作り直さないと反映されない。
+    const val RESTART_CONFIRM_TITLE = "アプリを再起動しますか？"
+    const val RESTART_CONFIRM_MESSAGE = "変更した設定は、アプリを再起動すると反映されます。\n\n" +
+        "「あとで」を選んだ場合は、次にアプリを起動したときから反映されます。"
+    const val RESTART_CONFIRM_BUTTON = "今すぐ再起動"
+    const val RESTART_LATER_BUTTON = "あとで"
     const val SETTINGS_PLACEHOLDER_CF_CLIENT_ID =
         "例: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.access"
     const val SETTINGS_PLACEHOLDER_CF_CLIENT_SECRET =
@@ -224,7 +274,9 @@ object AppStrings {
 
     // 再生設定
     const val SETTINGS_SECTION_QUALITY = "画質設定"
+    const val SETTINGS_ITEM_LIVE_ENCODING = "ライブ視聴エンコード"
     const val SETTINGS_ITEM_LIVE_QUALITY = "ライブ視聴画質"
+    const val SETTINGS_ITEM_VIDEO_ENCODING = "録画視聴エンコード"
     const val SETTINGS_ITEM_VIDEO_QUALITY = "録画視聴画質"
     const val SETTINGS_SECTION_SUBTITLE_AUDIO = "字幕・音声設定"
     const val SETTINGS_ITEM_LIVE_SUBTITLE_DEFAULT = "ライブ視聴 デフォルト字幕"
@@ -239,6 +291,7 @@ object AppStrings {
     const val DIALOG_LAYER_COMMENT_TOP = "実況コメントを上に表示"
     const val DIALOG_LAYER_SUBTITLE_TOP = "字幕を上に表示"
     const val DIALOG_QUALITY_TITLE = "視聴画質"
+    const val DIALOG_ENCODING_TITLE = "エンコード"
 
     // 音声出力設定
     const val SETTINGS_SECTION_AUDIO_OUTPUT = "音声出力"
@@ -342,4 +395,8 @@ object AppStrings {
 
     // アプリ情報
     const val SETTINGS_ITEM_OSS_LICENSES = "オープンソースライセンス"
+    const val SETTINGS_ITEM_DEVICE_CAPABILITIES = "テレビ再生能力"
+
+    // 表示設定
+    const val SETTINGS_ITEM_UI_SCALE = "UI の大きさ"
 }

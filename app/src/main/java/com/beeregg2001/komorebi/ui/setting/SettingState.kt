@@ -7,6 +7,7 @@ import com.beeregg2001.komorebi.viewmodel.PostRecordingBatch
 import com.beeregg2001.komorebi.viewmodel.SmbServer
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
+import com.beeregg2001.komorebi.data.keybinding.KeyAction
 
 @Stable
 class SettingPreferences(
@@ -24,12 +25,16 @@ class SettingPreferences(
     val preferredSource: String,
     val cfAccessClientId: String,
     val cfAccessClientSecret: String,
+    // ★ 追加: HTTPS の証明書検証を省略するか (Issue #136)
+    val allowSelfSignedCert: Boolean,
     val commentSpeed: String,
     val commentFontSize: String,
     val commentOpacity: String,
     val commentMaxLines: String,
     val commentDefaultDisplay: String,
+    val liveEncoding: String,
     val liveQuality: String,
+    val videoEncoding: String,
     val videoQuality: String,
     val liveSubtitleDefault: String,
     val videoSubtitleDefault: String,
@@ -58,7 +63,8 @@ class SettingPreferences(
 // ★ 追加: 番組表設定
     val epgColumnCount: String,
     val epgFontSizeScale: String,
-    val epgVisibleHours: String
+    val epgVisibleHours: String,
+    val uiScale: String
 )
 
 @Composable
@@ -109,12 +115,15 @@ fun rememberSettingPreferences(repository: SettingsRepository): SettingPreferenc
         preferredSource = repository.preferredStreamSource.collectAsState(initial = "KONOMITV").value,
         cfAccessClientId = repository.cfAccessClientId.collectAsState(initial = "").value,
         cfAccessClientSecret = repository.cfAccessClientSecret.collectAsState(initial = "").value,
+        allowSelfSignedCert = repository.allowSelfSignedCert.collectAsState(initial = false).value,
         commentSpeed = repository.commentSpeed.collectAsState(initial = "1.0").value,
         commentFontSize = repository.commentFontSize.collectAsState(initial = "1.0").value,
         commentOpacity = repository.commentOpacity.collectAsState(initial = "1.0").value,
         commentMaxLines = repository.commentMaxLines.collectAsState(initial = "0").value,
         commentDefaultDisplay = repository.commentDefaultDisplay.collectAsState(initial = "ON").value,
+        liveEncoding = repository.liveEncoding.collectAsState(initial = "h264").value,
         liveQuality = repository.liveQuality.collectAsState(initial = "1080p-60fps").value,
+        videoEncoding = repository.videoEncoding.collectAsState(initial = "h264").value,
         videoQuality = repository.videoQuality.collectAsState(initial = "1080p-60fps").value,
         liveSubtitleDefault = repository.liveSubtitleDefault.collectAsState(initial = "ON").value,
         videoSubtitleDefault = repository.videoSubtitleDefault.collectAsState(initial = "ON").value,
@@ -142,7 +151,8 @@ fun rememberSettingPreferences(repository: SettingsRepository): SettingPreferenc
         smbServerList = smbList,
         epgColumnCount = repository.epgColumnCount.collectAsState(initial = "7").value,
         epgFontSizeScale = repository.epgFontSizeScale.collectAsState(initial = "1.0").value,
-        epgVisibleHours = repository.epgVisibleHours.collectAsState(initial = "6").value
+        epgVisibleHours = repository.epgVisibleHours.collectAsState(initial = "6").value,
+        uiScale = repository.uiScale.collectAsState(initial = "1.0").value
     )
 }
 
@@ -153,6 +163,12 @@ class SettingUiState(initialCategoryIndex: Int = 0) {
     var selectedCategoryIndex by mutableIntStateOf(initialCategoryIndex)
     var restoreFocusRequester by mutableStateOf<FocusRequester?>(null)
     var restoreCategoryIndex by mutableIntStateOf(-1)
+
+    /**
+     * キーの割り当て待ちのアクション (項目5 段階5)。
+     * null でない間は割り当てダイアログを出し、押されたキーを拾う。
+     */
+    var assigningKeyAction by mutableStateOf<KeyAction?>(null)
     var isSidebarFocused by mutableStateOf(true)
     var isRestoringFocus by mutableStateOf(false)
 }

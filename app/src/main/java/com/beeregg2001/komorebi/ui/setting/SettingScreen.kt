@@ -18,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusTarget
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onKeyEvent
@@ -30,6 +31,7 @@ import androidx.tv.material3.*
 import com.beeregg2001.komorebi.common.safeRequestFocus
 import com.beeregg2001.komorebi.common.AppStrings
 import com.beeregg2001.komorebi.data.SettingsRepository
+import com.beeregg2001.komorebi.data.model.StreamEncoding
 import com.beeregg2001.komorebi.data.repository.tif.TifInput
 import com.beeregg2001.komorebi.ui.main.visibleHomeTabs
 import com.beeregg2001.komorebi.data.model.StreamQuality
@@ -48,6 +50,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import java.time.LocalTime
+import kotlinx.coroutines.withContext
+import com.beeregg2001.komorebi.common.restartApp
+import dagger.hilt.android.EntryPointAccessors
+import com.beeregg2001.komorebi.di.KeyBindingEntryPoint
+import com.beeregg2001.komorebi.data.keybinding.KeyAction
 
 @RequiresApi(Build.VERSION_CODES.O)
 @OptIn(ExperimentalTvMaterial3Api::class)
@@ -63,6 +70,19 @@ fun SettingsScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+
+    // ★ 追加: キーの割り当て (項目5 段階5)。
+    // Composable から Repository を取り出すため EntryPoint を使う。
+    val keyBindingRepository = remember(context) {
+        EntryPointAccessors.fromApplication(
+            context.applicationContext,
+            KeyBindingEntryPoint::class.java
+        ).keyBindingRepository()
+    }
+    val keyBindings by keyBindingRepository.bindings
+        .collectAsState(initial = KeyAction.entries.associateWith { it.defaultKeyCodes })
+    val lastUnassignedKeyCode by keyBindingRepository.lastUnassignedKeyCode
+        .collectAsState(initial = null)
     val repository = remember { SettingsRepository(context) }
     val colors = KomorebiTheme.colors
     val currentTime = remember { LocalTime.now() }
@@ -122,6 +142,10 @@ fun SettingsScreen(
         Category("番組表設定", Icons.Default.GridOn),
         Category(AppStrings.SETTINGS_CATEGORY_COMMENT, Icons.Default.Tv),
         Category(AppStrings.SETTINGS_CATEGORY_LAB, Icons.Default.Science),
+        // ★ 追加: リモコンキーの割り当て (項目5 段階5)。
+        // ラボ設定(8)より後ろへ入れているのは、MainRootScreen が Gemini API キーへ
+        // 飛ぶときにカテゴリ番号 8 を直接指定しているため。手前に挿すとそこがずれる。
+        Category(AppStrings.SETTINGS_CATEGORY_KEY_BINDING, Icons.Default.SettingsRemote),
         Category(AppStrings.SETTINGS_CATEGORY_APP_INFO, Icons.Default.Info)
     )
     val categoryFocusRequesters = remember { List(categories.size) { FocusRequester() } }
@@ -155,9 +179,13 @@ fun SettingsScreen(
                 FocusRequester(),
                 // ★ 追加: Cloudflare Zero Trust (Client ID / Secret) 用に2個増強
                 FocusRequester(),
+                FocusRequester(),
+                // ★ 追加: 「自己署名証明書を許可する」用に1個増強 (Issue #136)
                 FocusRequester()
             ), // 1: Connection
             listOf(
+                FocusRequester(),
+                FocusRequester(),
                 FocusRequester(),
                 FocusRequester(),
                 FocusRequester(),
@@ -181,6 +209,8 @@ fun SettingsScreen(
                 FocusRequester(),
                 FocusRequester(),
                 FocusRequester(),
+                FocusRequester(),
+                // ★ 追加: 「UI の大きさ」用に1個増強
                 FocusRequester()
             ),
             listOf(FocusRequester(), FocusRequester(), FocusRequester(), FocusRequester()),
@@ -192,7 +222,11 @@ fun SettingsScreen(
                 FocusRequester()
             ),
             listOf(FocusRequester(), FocusRequester(), FocusRequester()),
-            listOf(FocusRequester())
+            // リモコンキー: 項目数はアクション数で決まるため、ここでは使わない
+            // (KeyBindingSettingsContent 側で remember して持つ)
+            listOf(FocusRequester()),
+            // アプリ情報: 「テレビ再生能力」「オープンソースライセンス」の2項目
+            listOf(FocusRequester(), FocusRequester())
         )
     }
 
@@ -224,7 +258,7 @@ fun SettingsScreen(
             var success = false
             for (i in 0..5) {
                 try {
-                    targetRequester?.requestFocus()
+                    targetRequester?.safeRequestFocus()
                     success = true
                     break
                 } catch (e: Exception) {
@@ -261,10 +295,37 @@ fun SettingsScreen(
                 .fillMaxSize()
                 .background(colors.background)
                 .background(backgroundBrush)
-                .focusProperties { canFocus = !isDialogOpen }
+                // ダイアログ・サブ画面の表示中は、この設定画面の配下へフォーカスを入れない。
+                //
+                // canFocus = !isDialogOpen だけでは効かない。Compose はフォーカス対象ノードが
+                // 自身の親をさかのぼる際「最初に見つかったフォーカス対象ノード」で打ち切って
+                // focusProperties を収集するため、間に別のフォーカス対象が挟まる配下の要素には
+                // この指定が一切届かず、フォーカス可能なまま残る。
+                //
+                // onEnter { cancelFocusChange() } を持つフォーカスグループ
+                // (canFocus = false + focusTarget) にすることで、この Row 配下へのフォーカス侵入を
+                // フォーカス探索・明示的な requestFocus の両方で拒否する
+                // (MainRootBackground.isBackgroundFocusBlocked と同じ手法)。
+                .focusProperties {
+                    canFocus = false
+                    if (isDialogOpen) {
+                        onEnter = { cancelFocusChange() }
+                    }
+                }
+                .focusTarget()
                 .onKeyEvent {
                     if (it.type == KeyEventType.KeyDown && (it.nativeKeyEvent.keyCode == NativeKeyEvent.KEYCODE_BACK || it.nativeKeyEvent.keyCode == NativeKeyEvent.KEYCODE_ESCAPE)) {
-                        if (!uiState.isSidebarFocused) {
+                        if (isDialogOpen) {
+                            // ダイアログ・サブ画面を表示中に戻るキーがここへ来るのは、
+                            // フォーカスが手前の画面から裏(この設定画面)へ逃げてしまった場合。
+                            // そのまま設定画面を閉じるとホーム画面まで抜けてしまうため、
+                            // 「手前の画面を閉じる」動作に読み替える。
+                            //
+                            // 上の focusProperties の onEnter で侵入を拒否しているが、
+                            // 既にフォーカスを持っていた要素がそのまま残るなど取りこぼしはありうる
+                            // ため、この読み替えは最終防衛線として残す。
+                            closeDialog()
+                        } else if (!uiState.isSidebarFocused) {
                             categoryFocusRequesters.getOrNull(uiState.selectedCategoryIndex)
                                 ?.safeRequestFocus("Back_To_Sidebar")
                         } else {
@@ -600,6 +661,46 @@ fun SettingsScreen(
                             itemFocusRequesters[1][6],
                             itemFocusRequesters[1][8],
                             itemFocusRequesters[1][9],
+                            // ★ 追加: 自己署名証明書の許可 (Issue #136)。
+                            // 切り替えても OkHttpClient は @Singleton のため作り直されない。
+                            // 再起動が要ることを確認ダイアログで伝えてから保存する。
+                            prefs.allowSelfSignedCert,
+                            {
+                                val turningOn = !prefs.allowSelfSignedCert
+                                // 保存してから再起動を促す。保存の完了を待たずにプロセスを
+                                // 終えると DataStore への書き込みが失われるため、必ず待つ。
+                                val saveThenOfferRestart: () -> Unit = {
+                                    scope.launch {
+                                        withContext(Dispatchers.IO) {
+                                            repository.saveBoolean(
+                                                SettingsRepository.ALLOW_SELF_SIGNED_CERT,
+                                                turningOn
+                                            )
+                                        }
+                                        uiState.activeDialog = SettingDialogState.ConfirmClear(
+                                            title = AppStrings.RESTART_CONFIRM_TITLE,
+                                            message = AppStrings.RESTART_CONFIRM_MESSAGE,
+                                            onConfirm = { restartApp(context) },
+                                            confirmButtonText = AppStrings.RESTART_CONFIRM_BUTTON,
+                                            cancelButtonText = AppStrings.RESTART_LATER_BUTTON
+                                        )
+                                    }
+                                }
+                                if (turningOn) {
+                                    // 有効にするときだけ確認を挟む。証明書を確認しなくなる、
+                                    // つまり安全側から外れる変更なので、内容を読んでから選べるようにする。
+                                    uiState.activeDialog = SettingDialogState.ConfirmClear(
+                                        title = AppStrings.CERT_CONFIRM_ON_TITLE,
+                                        message = AppStrings.CERT_CONFIRM_ON_MESSAGE,
+                                        onConfirm = saveThenOfferRestart,
+                                        confirmButtonText = AppStrings.CERT_CONFIRM_ON_BUTTON
+                                    )
+                                } else {
+                                    // 無効に戻すのは安全側への変更なので、確認は挟まず保存する。
+                                    saveThenOfferRestart()
+                                }
+                            },
+                            itemFocusRequesters[1][10],
                             categoryFocusRequesters[1],
                             {
                                 val options = TifInput.inputs(context).filter { it.createSetupIntent() != null }
@@ -619,7 +720,10 @@ fun SettingsScreen(
                         ) { uiState.restoreFocusRequester = it; uiState.restoreCategoryIndex = 1 }
 
                         2 -> PlaybackSettingsContent(
+                            prefs.backendType == "KONOMITV",
+                            prefs.liveEncoding,
                             prefs.liveQuality,
+                            prefs.videoEncoding,
                             prefs.videoQuality,
                             prefs.liveSubtitleDefault,
                             prefs.videoSubtitleDefault,
@@ -637,7 +741,24 @@ fun SettingsScreen(
                             itemFocusRequesters[2][5],
                             itemFocusRequesters[2][6],
                             itemFocusRequesters[2][7],
+                            itemFocusRequesters[2][8],
+                            itemFocusRequesters[2][9],
                             categoryFocusRequesters[2],
+                            {
+                                val liveAvailableEncodings = viewModel.getLiveAvailableEncodings()
+                                uiState.activeDialog = SettingDialogState.Selection(
+                                    AppStrings.DIALOG_ENCODING_TITLE,
+                                    liveAvailableEncodings.map { it.label to it.value },
+                                    StreamEncoding.fromValue(prefs.liveEncoding, liveAvailableEncodings).value
+                                ) {
+                                    scope.launch {
+                                        repository.saveString(
+                                            SettingsRepository.LIVE_ENCODING,
+                                            it
+                                        )
+                                    }
+                                }
+                            },
                             {
                                 uiState.activeDialog = SettingDialogState.Selection(
                                     AppStrings.DIALOG_QUALITY_TITLE,
@@ -648,6 +769,20 @@ fun SettingsScreen(
                                     scope.launch {
                                         repository.saveString(
                                             SettingsRepository.LIVE_QUALITY,
+                                            it
+                                        )
+                                    }
+                                }
+                            },
+                            {
+                                uiState.activeDialog = SettingDialogState.Selection(
+                                    AppStrings.DIALOG_ENCODING_TITLE,
+                                    StreamEncoding.DEFAULT_ENCODINGS.map { it.label to it.value },
+                                    prefs.videoEncoding
+                                ) {
+                                    scope.launch {
+                                        repository.saveString(
+                                            SettingsRepository.VIDEO_ENCODING,
                                             it
                                         )
                                     }
@@ -971,7 +1106,17 @@ fun SettingsScreen(
                                 ) { viewModel.updateTimeFormat(it) }
                             },
                             { viewModel.toggleHideSubChannels() },
-                            itemFocusRequesters[5].dropLast(1), itemFocusRequesters[5].last()
+                            {
+                                uiState.activeDialog = SettingDialogState.Selection(
+                                    AppStrings.SETTINGS_ITEM_UI_SCALE,
+                                    UI_SCALE_OPTIONS,
+                                    prefs.uiScale
+                                ) { viewModel.updateUiScale(it) }
+                            },
+                            // [0..3] が通常項目、[4] がサブチャンネル非表示、[5] が UI の大きさ
+                            itemFocusRequesters[5].take(4),
+                            itemFocusRequesters[5][4],
+                            itemFocusRequesters[5][5]
                         ) { uiState.restoreFocusRequester = it; uiState.restoreCategoryIndex = 5 }
 
                         6 -> EpgSettingsContent(
@@ -1111,10 +1256,29 @@ fun SettingsScreen(
                             uiState.restoreFocusRequester = it; uiState.restoreCategoryIndex = 8
                         }
 
-                        9 -> AppInfoContent(
-                            { uiState.activeDialog = SettingDialogState.Licenses },
-                            itemFocusRequesters[9][0], categoryFocusRequesters[9]
+                        // ★ 追加: リモコンキーの割り当て (項目5 段階5)
+                        9 -> KeyBindingSettingsContent(
+                            bindings = keyBindings,
+                            lastUnassignedKeyCode = lastUnassignedKeyCode,
+                            onAssign = { uiState.assigningKeyAction = it },
+                            onResetAll = {
+                                uiState.activeDialog = SettingDialogState.ConfirmClear(
+                                    title = AppStrings.KEY_BINDING_RESET_ALL_TITLE,
+                                    message = AppStrings.KEY_BINDING_RESET_ALL_MESSAGE,
+                                    confirmButtonText = AppStrings.KEY_BINDING_RESET_ALL_BUTTON
+                                ) { scope.launch { keyBindingRepository.resetAll() } }
+                            },
+                            firstItemR = itemFocusRequesters[9][0],
+                            sidebarR = categoryFocusRequesters[9]
                         ) { uiState.restoreFocusRequester = it; uiState.restoreCategoryIndex = 9 }
+
+                        10 -> AppInfoContent(
+                            { uiState.activeDialog = SettingDialogState.Licenses },
+                            { uiState.activeDialog = SettingDialogState.DeviceCapabilities },
+                            itemFocusRequesters[10][0],
+                            itemFocusRequesters[10][1],
+                            categoryFocusRequesters[10]
+                        ) { uiState.restoreFocusRequester = it; uiState.restoreCategoryIndex = 10 }
                     }
                     Spacer(Modifier.height(32.dp))
                 }
@@ -1152,11 +1316,14 @@ fun SettingsScreen(
             is SettingDialogState.ConfirmClear -> ConfirmClearDialog(
                 state.title,
                 state.message,
-                if (state.title.contains("警告")) "有効にする" else "削除",
+                state.confirmButtonText
+                    ?: if (state.title.contains("警告")) "有効にする" else "削除",
                 { state.onConfirm(); closeDialog() },
-                { closeDialog() })
+                { closeDialog() },
+                state.cancelButtonText ?: AppStrings.BUTTON_CANCEL)
 
             is SettingDialogState.Licenses -> OpenSourceLicensesScreen(onBack = { closeDialog() })
+            is SettingDialogState.DeviceCapabilities -> DeviceCapabilitiesScreen(onBack = { closeDialog() })
             is SettingDialogState.GeminiSetup -> {
                 val localIp by viewModel.localIpAddress.collectAsState()
                 GeminiSetupDialog(
@@ -1226,6 +1393,57 @@ fun SettingsScreen(
 
             else -> {}
         }
+
+        // ★ 追加: キーの割り当てダイアログ (項目5 段階5)。
+        // activeDialog とは別に持っている。押されたキーをすべて拾う必要があり、
+        // 他のダイアログと同じ仕組みに乗せると、ダイアログ側のキー処理と噛み合わないため。
+        uiState.assigningKeyAction?.let { action ->
+            // ダイアログを閉じたあと、開く前にいた項目へフォーカスを戻す。
+            // これをしないと、閉じた時点でフォーカスの行き先が無くなり操作できなくなる。
+            // activeDialog 側の closeDialog と同じ手順を踏む。
+            val closeAssignDialog = {
+                uiState.assigningKeyAction = null
+                uiState.isRestoringFocus = true
+                scope.launch {
+                    delay(300)
+                    uiState.restoreFocusRequester?.safeRequestFocus("KeyAssign_Restore")
+                    delay(100)
+                    uiState.isRestoringFocus = false
+                }
+                Unit
+            }
+            KeyAssignDialog(
+                action = action,
+                currentCodes = keyBindings[action] ?: action.defaultKeyCodes,
+                onAssign = { code ->
+                    // 同じキーが別のアクションに割り当てられていたら、そちらから外れる。
+                    // 利用者に黙って奪うと分かりにくいので、どこから移したかを伝える。
+                    val conflicting = keyBindings.entries
+                        .firstOrNull { (a, codes) -> a != action && code in codes }?.key
+                    closeAssignDialog()
+                    scope.launch {
+                        keyBindingRepository.assign(action, code)
+                        val moved = conflicting?.let { "（「${it.displayName}」から移しました）" } ?: ""
+                        toastMessage = String.format(
+                            AppStrings.KEY_BINDING_ASSIGNED_TOAST,
+                            action.displayName,
+                            describeKeyCode(code)
+                        ) + moved
+                    }
+                },
+                onReset = {
+                    closeAssignDialog()
+                    scope.launch {
+                        keyBindingRepository.resetToDefault(action)
+                        toastMessage = String.format(
+                            AppStrings.KEY_BINDING_RESET_TOAST, action.displayName
+                        )
+                    }
+                },
+                onDismiss = closeAssignDialog
+            )
+        }
+
         GlobalToast(message = toastMessage)
     }
 }

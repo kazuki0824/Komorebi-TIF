@@ -30,7 +30,14 @@ data class RecordedProgram(
     val episodeNumber: Double? = null,
     val episodeLabel: String? = null,
     val episodeTitle: String? = null,
-    val airType: String? = null
+    val airType: String? = null,
+    // ★ 追加: 音声情報(KonomiTVの録画番組APIが返す)。トラック名や番組情報の表示に使う。
+    // 主/副音声の切替可否の判定には使わない(VideoPlayerScreen のコメント参照)。
+    // KonomiTV以外のバックエンドや古いキャッシュでは null になるため、null は「不明」として扱う。
+    @SerializedName("primary_audio_type") val primaryAudioType: String? = null,
+    @SerializedName("primary_audio_language") val primaryAudioLanguage: String? = null,
+    @SerializedName("secondary_audio_type") val secondaryAudioType: String? = null,
+    @SerializedName("secondary_audio_language") val secondaryAudioLanguage: String? = null
 )
 
 // CM区間（チャプター）のデータモデル
@@ -61,7 +68,15 @@ data class RecordedVideo(
     @SerializedName("audio_codec") val audioCodec: String,
     @SerializedName("has_key_frames") val hasKeyFrames: Boolean? = true,
     @SerializedName("thumbnail_info") val thumbnailInfo: ThumbnailInfo? = null,
-    @SerializedName("cm_sections") val cmSections: List<CmSection>? = null
+    @SerializedName("cm_sections") val cmSections: List<CmSection>? = null,
+    /**
+     * 外部チャプターファイルの中身。取得できた場合のみ入る。
+     *
+     * ここに生のテキストを持たせているのは、CM区間([cmSections])だけでは本編中の
+     * 名前付きチャプターを表現できないため。再生時に ChapterParser で解釈する。
+     * サーバーのレスポンスには含まれないローカル専用の値なので SerializedName は付けない。
+     */
+    val chapterText: String? = null
 )
 
 data class ThumbnailInfo(

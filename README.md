@@ -48,8 +48,8 @@ PC操作に抵抗がない方向けの方法です。
 >
 > * **Fire TV シリーズ（Fire TV Stick / Stick 4K / Stick 4K Max / Fire TV Cube など）は、世代やFire OSのバージョンを問わず `armeabi-v7a` を選んでください。** [Amazonの公式仕様](https://developer.amazon.com/docs/device-specs/device-specifications-fire-tv-streaming-media-player.html)では、Fire OS 6 / 7 / 8 のいずれの機種も Application ABI が 32bit と明記されています。SoC自体は64bit対応でも**OS側が32bitに制限されているため、`arm64-v8a` 版はインストールできません**。
 > * **Android TV / Google TV 搭載テレビなどは機種によって異なります。** 以下のコマンドで端末のABIを確認できます（開発者オプションでadbデバッグを有効にした状態で実行）。
-    >
-    >   ```sh
+>
+>   ```sh
 >   adb shell getprop ro.product.cpu.abi
 >   ```
 >
@@ -148,7 +148,18 @@ NASや共有フォルダ上のメディアファイルを直接再生できる�
 * **SMBダイレクト再生**: 再生エンジンに強力な `libVLC` を採用し、幅広いコンテナやコーデックの動画ファイルをネットワーク越しにそのまま再生可能です。
 * **ハイブリッド・チャプター解析**: 動画と同じ階層にある `.chapter` (TvtPlay形式) や `.chapter.txt` (Amatsukaze形式) の外部チャプターを自動で読み込みます。MP4内部のチャプターとも自動で競合を解決し、シークバーに「CMスキップ帯」と「マーカー」を統合して表示します。
 * **ピン留め機能**: よくアクセスするフォルダやファイルを「決定ボタン右メニュー」からピン留めし、一発で開けるショートカット機能を提供します。
-> 一部環境において、Guestユーザで接続する際に動画の再生が失敗する現象が確認されています。その場合は、接続設定のユーザー名に"guest"と入力していただくことで再生可能になる場合があります。
+
+> **Guest（ゲスト）接続で再生できない場合**
+>
+> 一部の環境では、ゲスト接続（ユーザー名を空欄にした設定）でファイル一覧は表示できるのに、動画の再生だけが失敗することがあります（`VLCエンジン: 再生エラーが発生しました`）。一覧取得と再生で送っている SMB 認証の方式が違うことが原因です。
+>
+> この場合は、接続設定の**ユーザー名に `guest` と入力**（パスワードは空のまま）すると再生できることがあります。
+>
+> ただし**この指定が逆に動作しない環境もあります。** `guest` と入力するとファイル一覧の取得方式も変わるため、サーバーの設定によっては一覧が表示できなくなります（`Logon failure: unknown user name or bad password` と表示されます）。**その場合はユーザー名を空欄に戻してください。**
+>
+> なお **DVD-Video の ISO ファイルは再生できません**（同梱している libVLC に DVD 用のデマルチプレクサを含めていないため）。
+>
+> 原因と対応状況は [`docs/design/smb_guest_auth.md`](docs/design/smb_guest_auth.md) に記録しています。
 
 ### 📅 番組表タブ
 テレビの大画面で一覧性が高く、サクサク動作する電子番組表（EPG）です。
@@ -284,6 +295,7 @@ bash "${MODULE_PATH}/jni/build_ffmpeg.sh" \
 * **[DanmakuFlameMaster](https://github.com/bilibili/DanmakuFlameMaster)**: ニコニコ実況およびNX-Jikkyoのコメント表示。
   |-> 作者の方は逝去されています。長年の貢献に感謝し、心よりご冥福をお祈りいたします。R.I.P.
 * **[SCRename](https://github.com/rigaya/SCRenamePy)**: シリーズから探すの正規表現の参考にさせていただきました。
+* **[Honorebi](https://github.com/makeding/Honorebi)**: Komorebi のフォークです。字幕処理の libaribcaption へのネイティブ移行（[@makeding](https://github.com/makeding) さんより PR をいただきました）に加え、設定画面「テレビ再生能力」のデバイス再生能力検出の実装を参考にさせていただきました。
 
 
 ---

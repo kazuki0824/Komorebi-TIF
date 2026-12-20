@@ -23,6 +23,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.*
 import com.beeregg2001.komorebi.common.AppStrings
+import com.beeregg2001.komorebi.data.model.StreamEncoding
 import com.beeregg2001.komorebi.data.model.StreamQuality
 import com.beeregg2001.komorebi.ui.theme.KomorebiTheme
 import com.beeregg2001.komorebi.util.UpdateState
@@ -31,6 +32,7 @@ import com.beeregg2001.komorebi.viewmodel.SmbServer
 import java.time.LocalTime
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import com.beeregg2001.komorebi.common.safeRequestFocus
 
 @Composable
 private fun ValidationErrorText(message: String) {
@@ -286,6 +288,10 @@ fun ConnectionSettingsContent(
     overridePortR: FocusRequester,
     cfIdR: FocusRequester,
     cfSecretR: FocusRequester,
+    // ★ 追加: HTTPS の証明書検証を省略するか (Issue #136)
+    allowSelfSignedCert: Boolean,
+    onToggleAllowSelfSignedCert: () -> Unit,
+    allowSelfSignedR: FocusRequester,
     sidebarR: FocusRequester,
     onSetupTif: () -> Unit,
     onClick: (FocusRequester) -> Unit
@@ -303,10 +309,7 @@ fun ConnectionSettingsContent(
         if (previousBackendType != backendType) {
             previousBackendType = backendType
             delay(350)
-            try {
-                backendTypeR.requestFocus()
-            } catch (e: Exception) {
-            }
+            backendTypeR.safeRequestFocus()
         }
     }
 
@@ -315,10 +318,7 @@ fun ConnectionSettingsContent(
         if (previousPrefSrc != prefSrc) {
             previousPrefSrc = prefSrc
             delay(350)
-            try {
-                prefSrcR.requestFocus()
-            } catch (e: Exception) {
-            }
+            prefSrcR.safeRequestFocus()
         }
     }
 
@@ -650,6 +650,7 @@ fun ConnectionSettingsContent(
                     .focusProperties {
                         left = sidebarR
                         up = cfIdR
+                        down = allowSelfSignedR
                     },
                 onClick = {
                     onClick(cfSecretR); onEdit(
@@ -658,12 +659,37 @@ fun ConnectionSettingsContent(
                 )
                 })
         }
+        // ★ 追加: HTTPS の証明書検証に関する設定 (Issue #136)。
+        // Cloudflare Access を使っている場合は変更できないようにする。サービストークンは
+        // 認証情報であり、証明書を検証しない経路で送らせないため。
+        SettingsSection(AppStrings.SETTINGS_SECTION_SECURITY) {
+            val cfAccessInUse = cfClientId.isNotEmpty() || cfClientSecret.isNotEmpty()
+            SettingItem(
+                AppStrings.SETTINGS_ITEM_ALLOW_SELF_SIGNED,
+                if (cfAccessInUse) {
+                    AppStrings.SETTINGS_ITEM_ALLOW_SELF_SIGNED_DISABLED
+                } else if (allowSelfSignedCert) "ON" else "OFF",
+                Icons.Default.Lock,
+                modifier = Modifier
+                    .focusRequester(allowSelfSignedR)
+                    .focusProperties {
+                        left = sidebarR
+                        up = cfSecretR
+                    },
+                onClick = {
+                    onClick(allowSelfSignedR)
+                    if (!cfAccessInUse) onToggleAllowSelfSignedCert()
+                })
+        }
     }
 }
 
 @Composable
 fun PlaybackSettingsContent(
+    isKonomiTv: Boolean,
+    liveEncoding: String,
     liveQ: String,
+    videoEncoding: String,
     videoQ: String,
     liveSub: String,
     videoSub: String,
@@ -676,7 +702,9 @@ fun PlaybackSettingsContent(
     // 専用のリストから引く(録画用availableQualitiesを流用すると常に不一致になり、
     // 常に先頭項目のラベルが表示されてしまっていた)。
     liveAvailableQualities: List<StreamQuality>,
+    liveEncodingR: FocusRequester,
     liveR: FocusRequester,
+    videoEncodingR: FocusRequester,
     videoR: FocusRequester,
     liveSubR: FocusRequester,
     videoSubR: FocusRequester,
@@ -685,7 +713,9 @@ fun PlaybackSettingsContent(
     uiModeR: FocusRequester,
     autoCmSkipR: FocusRequester,
     sidebarR: FocusRequester,
+    onLiveEncoding: () -> Unit,
     onL: () -> Unit,
+    onVideoEncoding: () -> Unit,
     onV: () -> Unit,
     onLiveSub: () -> Unit,
     onVideoSub: () -> Unit,
@@ -704,28 +734,54 @@ fun PlaybackSettingsContent(
         )
         SettingsSection(AppStrings.SETTINGS_SECTION_QUALITY) {
             SettingItem(
+                AppStrings.SETTINGS_ITEM_LIVE_ENCODING,
+                StreamEncoding.fromValue(liveEncoding).label,
+                Icons.Default.LiveTv,
+                modifier = Modifier
+                    .focusRequester(liveEncodingR)
+                    .focusProperties {
+                        left = sidebarR
+                        up = FocusRequester.Cancel
+                        down = if (isKonomiTv && liveEncoding == "original") videoEncodingR else liveR
+                    },
+                onClick = { onClick(liveEncodingR); onLiveEncoding() })
+            SettingItem(
                 AppStrings.SETTINGS_ITEM_LIVE_QUALITY,
                 liveAvailableQualities.find { it.value == liveQ }?.label
                     ?: liveAvailableQualities.firstOrNull()?.label ?: "Unknown",
                 Icons.Default.LiveTv,
+                enabled = !isKonomiTv || liveEncoding != "original",
                 modifier = Modifier
                     .focusRequester(liveR)
                     .focusProperties {
                         left = sidebarR
-                        up = FocusRequester.Cancel
-                        down = videoR
+                        up = liveEncodingR
+                        down = videoEncodingR
                     },
                 onClick = { onClick(liveR); onL() })
+            SettingItem(
+                AppStrings.SETTINGS_ITEM_VIDEO_ENCODING,
+                StreamEncoding.fromValue(videoEncoding).label,
+                Icons.Default.VideoFile,
+                modifier = Modifier
+                    .focusRequester(videoEncodingR)
+                    .focusProperties {
+                        left = sidebarR
+                        up = if (isKonomiTv && liveEncoding == "original") liveEncodingR else liveR
+                        down = if (isKonomiTv && videoEncoding == "original") liveSubR else videoR
+                    },
+                onClick = { onClick(videoEncodingR); onVideoEncoding() })
             SettingItem(
                 AppStrings.SETTINGS_ITEM_VIDEO_QUALITY,
                 availableQualities.find { it.value == videoQ }?.label
                     ?: availableQualities.firstOrNull()?.label ?: "Unknown",
                 Icons.Default.VideoFile,
+                enabled = !isKonomiTv || videoEncoding != "original",
                 modifier = Modifier
                     .focusRequester(videoR)
                     .focusProperties {
                         left = sidebarR
-                        up = liveR
+                        up = videoEncodingR
                         down = liveSubR
                     },
                 onClick = { onClick(videoR); onV() })
@@ -739,7 +795,7 @@ fun PlaybackSettingsContent(
                     .focusRequester(liveSubR)
                     .focusProperties {
                         left = sidebarR
-                        up = videoR
+                        up = if (isKonomiTv && videoEncoding == "original") videoEncodingR else videoR
                         down = videoSubR
                     },
                 onClick = { onClick(liveSubR); onLiveSub() })
@@ -1040,8 +1096,10 @@ fun DisplaySettingsContent(
     onEditDefaultView: () -> Unit,
     onEditTimeFormat: () -> Unit,
     onToggleHideSubChannels: () -> Unit,
+    onEditUiScale: () -> Unit,
     itemRs: List<FocusRequester>,
     hideSubChannelsR: FocusRequester,
+    uiScaleR: FocusRequester,
     onClick: (FocusRequester) -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(24.dp)) {
@@ -1113,10 +1171,22 @@ fun DisplaySettingsContent(
                     .focusProperties {
                         left = sidebarR
                         up = itemRs[3]
-                        down = FocusRequester.Cancel
+                        down = uiScaleR
                     },
                 onClick = { onClick(hideSubChannelsR); onToggleHideSubChannels() }
             )
+            SettingItem(
+                AppStrings.SETTINGS_ITEM_UI_SCALE,
+                uiScaleLabel(preferences.uiScale),
+                Icons.Default.FormatSize,
+                modifier = Modifier
+                    .focusRequester(uiScaleR)
+                    .focusProperties {
+                        left = sidebarR
+                        up = hideSubChannelsR
+                        down = FocusRequester.Cancel
+                    },
+                onClick = { onClick(uiScaleR); onEditUiScale() })
         }
     }
 }
@@ -1316,8 +1386,10 @@ fun LabSettingsContent(
 
 @Composable
 fun AppInfoContent(
-    onShow: () -> Unit,
+    onShowLicenses: () -> Unit,
+    onShowDeviceCapabilities: () -> Unit,
     licR: FocusRequester,
+    capR: FocusRequester,
     sidebarR: FocusRequester,
     onClick: (FocusRequester) -> Unit
 ) {
@@ -1339,6 +1411,20 @@ fun AppInfoContent(
         )
         Spacer(Modifier.height(48.dp))
         SettingItem(
+            AppStrings.SETTINGS_ITEM_DEVICE_CAPABILITIES,
+            "",
+            Icons.Default.Memory,
+            modifier = Modifier
+                .width(400.dp)
+                .focusRequester(capR)
+                .focusProperties {
+                    left = sidebarR
+                    up = FocusRequester.Cancel
+                    down = licR
+                },
+            onClick = { onClick(capR); onShowDeviceCapabilities() })
+        Spacer(Modifier.height(16.dp))
+        SettingItem(
             AppStrings.SETTINGS_ITEM_OSS_LICENSES,
             "",
             Icons.Default.Info,
@@ -1347,9 +1433,26 @@ fun AppInfoContent(
                 .focusRequester(licR)
                 .focusProperties {
                     left = sidebarR
-                    up = FocusRequester.Cancel
+                    up = capR
                     down = FocusRequester.Cancel
                 },
-            onClick = { onClick(licR); onShow() })
+            onClick = { onClick(licR); onShowLicenses() })
     }
 }
+
+/**
+ * UI の大きさ（[SettingsRepository.UI_SCALE]）の倍率文字列を表示用のラベルへ変換する。
+ * 1.0 未満にすると UI 全体が小さくなり、画面に入る情報量が増える。
+ */
+internal fun uiScaleLabel(value: String): String = when (value) {
+    "1.1" -> "大きめ (110%)"
+    "0.9" -> "小さめ (90%)"
+    "0.8" -> "特小 (80%)"
+    "0.75" -> "最小 (75%)"
+    else -> "標準 (100%)"
+}
+
+/** 設定画面の選択ダイアログに出す「UI の大きさ」の選択肢。 */
+internal val UI_SCALE_OPTIONS: List<Pair<String, String>> = listOf(
+    "1.1", "1.0", "0.9", "0.8", "0.75"
+).map { uiScaleLabel(it) to it }

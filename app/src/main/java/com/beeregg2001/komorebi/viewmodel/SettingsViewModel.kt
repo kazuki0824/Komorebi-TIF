@@ -6,10 +6,12 @@ import androidx.annotation.Keep
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import coil.imageLoader
+import com.beeregg2001.komorebi.data.GeminiModels
 import com.beeregg2001.komorebi.data.KonomiOriginalQualityGate
 import com.beeregg2001.komorebi.data.SettingsRepository
 import com.beeregg2001.komorebi.data.local.AppDatabase
 import com.beeregg2001.komorebi.data.sync.RecordSyncEngine
+import com.beeregg2001.komorebi.data.model.StreamEncoding
 import com.beeregg2001.komorebi.data.model.StreamQuality
 import com.beeregg2001.komorebi.data.repository.RecordProvider
 import com.beeregg2001.komorebi.data.repository.epgstation.EpgStationLiveRepository
@@ -90,6 +92,9 @@ class SettingsViewModel @Inject constructor(
     // 同じ画質空間を共有するため_dynamicQualitiesをそのまま使い、これはEPGSTATIONの
     // ときだけ実体を持つ。
     private val _liveDynamicQualities = MutableStateFlow<List<StreamQuality>?>(null)
+
+    fun getLiveAvailableEncodings(): List<StreamEncoding> =
+        StreamEncoding.available(!KonomiOriginalQualityGate.isUnsupported())
 
     val availableQualities: StateFlow<List<StreamQuality>> = combine(
         _dynamicQualities,
@@ -268,10 +273,20 @@ class SettingsViewModel @Inject constructor(
         SharingStarted.WhileSubscribed(5000),
         "ON"
     )
+    val liveEncoding: StateFlow<String> = settingsRepository.liveEncoding.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        ""
+    )
     val liveQuality: StateFlow<String> = settingsRepository.liveQuality.stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5000),
         "1080p-60fps"
+    )
+    val videoEncoding: StateFlow<String> = settingsRepository.videoEncoding.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        ""
     )
     val videoQuality: StateFlow<String> = settingsRepository.videoQuality.stateIn(
         viewModelScope,
@@ -355,6 +370,23 @@ class SettingsViewModel @Inject constructor(
         false
     )
 
+    // ★ 追加: HTTPS の証明書検証についての初回案内を表示済みか (Issue #136)。
+    // 1.1.x までは検証を省略していたため、更新した利用者へ一度だけ知らせる。
+    // 既定値を true にしているのは、DataStore の読み込みが終わる前に未読と誤判定して
+    // 案内を一瞬だけ出してしまうのを避けるため。
+    val certNoticeShown: StateFlow<Boolean> = settingsRepository.certNoticeShown.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        true
+    )
+
+    // ★ 追加: 証明書検証についての初回案内を表示済みとして記録する (Issue #136)
+    fun markCertNoticeShown() {
+        viewModelScope.launch {
+            settingsRepository.saveBoolean(SettingsRepository.CERT_NOTICE_SHOWN, true)
+        }
+    }
+
     // ★ 追加: 設定画面からの手動アップデート確認用。AppUpdaterはSingletonのため、
     // ここで発火した確認結果はホーム画面のアップデートダイアログにもそのまま反映される。
     val updateCheckState: StateFlow<UpdateState> = appUpdater.updateState
@@ -418,7 +450,8 @@ class SettingsViewModel @Inject constructor(
             _isValidatingGeminiApiKey.value = true
             val status = withContext(Dispatchers.IO) {
                 try {
-                    GenerativeModel(modelName = "gemini-3-flash-preview", apiKey = key)
+                    // 検証用モデルはコンシェルジュの本命モデルと必ず揃える (GeminiModels参照)
+                    GenerativeModel(modelName = GeminiModels.VALIDATION, apiKey = key)
                         .countTokens("疎通確認")
                     "VALID"
                 } catch (e: InvalidAPIKeyException) {
@@ -625,6 +658,10 @@ class SettingsViewModel @Inject constructor(
 
     fun updateEpgFontSizeScale(value: String) = viewModelScope.launch(Dispatchers.IO) {
         settingsRepository.saveString(SettingsRepository.EPG_FONT_SIZE_SCALE, value)
+    }
+
+    fun updateUiScale(value: String) = viewModelScope.launch(Dispatchers.IO) {
+        settingsRepository.saveString(SettingsRepository.UI_SCALE, value)
     }
 
     fun updateEpgVisibleHours(value: String) = viewModelScope.launch(Dispatchers.IO) {

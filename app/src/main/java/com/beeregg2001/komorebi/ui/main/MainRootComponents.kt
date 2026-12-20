@@ -2,6 +2,7 @@
 
 package com.beeregg2001.komorebi.ui.main
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -31,14 +32,20 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import com.beeregg2001.komorebi.ui.theme.ProvideUiScale
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.zIndex
 import androidx.tv.material3.*
-import com.beeregg2001.komorebi.common.safeRequestFocus
+import com.beeregg2001.komorebi.common.AppStrings
+import com.beeregg2001.komorebi.common.requestFocusWhenReady
 import com.beeregg2001.komorebi.ui.theme.KomorebiTheme
 import com.beeregg2001.komorebi.util.UpdateState
 import com.beeregg2001.komorebi.viewmodel.RecordViewModel
-import kotlinx.coroutines.delay
+
+private const val TAG_UPDATE_DIALOG = "UpdateDialog"
+private const val TAG_SYNC_ERROR_DIALOG = "SyncErrorDialog"
+private const val TAG_CERT_NOTICE_DIALOG = "CertNoticeDialog"
+private const val TAG_AI_INPUT_DIALOG = "AiTextInputDialog"
 
 @Composable
 fun AiTextInputDialog(
@@ -53,71 +60,74 @@ fun AiTextInputDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        LaunchedEffect(Unit) {
-            delay(300)
-            runCatching { focusRequester.requestFocus() }
-        }
+        ProvideUiScale {
+            LaunchedEffect(Unit) {
+                // Dialog は独自の ComposeView を作るため、配置までに数フレームかかる。
+                // 固定で300ms待つ代わりに、配置を検知してから当てる。
+                focusRequester.requestFocusWhenReady(TAG_AI_INPUT_DIALOG, maxFrames = 20)
+            }
 
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.85f)),
-            contentAlignment = Alignment.Center
-        ) {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                colors = SurfaceDefaults.colors(containerColor = colors.surface),
-                modifier = Modifier.width(500.dp)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.85f)),
+                contentAlignment = Alignment.Center
             ) {
-                Column(modifier = Modifier.padding(32.dp)) {
-                    Text(
-                        text = "AIに質問・指示を入力",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = colors.textPrimary
-                    )
-                    Spacer(modifier = Modifier.height(16.dp))
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    colors = SurfaceDefaults.colors(containerColor = colors.surface),
+                    modifier = Modifier.width(500.dp)
+                ) {
+                    Column(modifier = Modifier.padding(32.dp)) {
+                        Text(
+                            text = "AIに質問・指示を入力",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.textPrimary
+                        )
+                        Spacer(modifier = Modifier.height(16.dp))
 
-                    androidx.compose.foundation.text.BasicTextField(
-                        value = text,
-                        onValueChange = { text = it },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .focusRequester(focusRequester)
-                            .background(
-                                colors.textPrimary.copy(alpha = 0.1f),
-                                RoundedCornerShape(8.dp)
-                            )
-                            .padding(16.dp),
-                        textStyle = androidx.compose.ui.text.TextStyle(
-                            color = colors.textPrimary,
-                            fontSize = 18.sp
-                        ),
-                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Send),
-                        keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSend = {
-                            onSubmit(text)
-                        }),
-                        cursorBrush = Brush.verticalGradient(listOf(colors.accent, colors.accent))
-                    )
+                        androidx.compose.foundation.text.BasicTextField(
+                            value = text,
+                            onValueChange = { text = it },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusRequester(focusRequester)
+                                .background(
+                                    colors.textPrimary.copy(alpha = 0.1f),
+                                    RoundedCornerShape(8.dp)
+                                )
+                                .padding(16.dp),
+                            textStyle = androidx.compose.ui.text.TextStyle(
+                                color = colors.textPrimary,
+                                fontSize = 18.sp
+                            ),
+                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Send),
+                            keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSend = {
+                                onSubmit(text)
+                            }),
+                            cursorBrush = Brush.verticalGradient(listOf(colors.accent, colors.accent))
+                        )
 
-                    Spacer(modifier = Modifier.height(24.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        Button(
-                            onClick = onDismiss,
-                            modifier = Modifier.weight(1f),
-                            colors = ButtonDefaults.colors(
-                                containerColor = colors.textPrimary.copy(alpha = 0.1f),
-                                contentColor = colors.textPrimary
-                            )
-                        ) { Text("キャンセル") }
-                        Button(
-                            onClick = { onSubmit(text) },
-                            modifier = Modifier.weight(1f),
-                            colors = ButtonDefaults.colors(
-                                containerColor = colors.accent,
-                                contentColor = if (colors.isDark) Color.Black else Color.White
-                            )
-                        ) { Text("送信") }
+                        Spacer(modifier = Modifier.height(24.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                            Button(
+                                onClick = onDismiss,
+                                modifier = Modifier.weight(1f),
+                                colors = ButtonDefaults.colors(
+                                    containerColor = colors.textPrimary.copy(alpha = 0.1f),
+                                    contentColor = colors.textPrimary
+                                )
+                            ) { Text("キャンセル") }
+                            Button(
+                                onClick = { onSubmit(text) },
+                                modifier = Modifier.weight(1f),
+                                colors = ButtonDefaults.colors(
+                                    containerColor = colors.accent,
+                                    contentColor = if (colors.isDark) Color.Black else Color.White
+                                )
+                            ) { Text("送信") }
+                        }
                     }
                 }
             }
@@ -133,24 +143,29 @@ fun RobustUpdateDialog(
     onDismiss: () -> Unit
 ) {
     val colors = KomorebiTheme.colors
+    val dismissRequester = remember { FocusRequester() }
     val confirmRequester = remember { FocusRequester() }
-    var isDialogFocused by remember { mutableStateOf(true) }
 
-    LaunchedEffect(Unit) { delay(300); runCatching { confirmRequester.requestFocus() } }
-    LaunchedEffect(isDialogFocused) {
-        if (!isDialogFocused) {
-            delay(150); runCatching { confirmRequester.requestFocus() }
-        }
-    }
+    // 固定で300ms待ってから要求していたが、配置を待って当てれば待ち時間は不要。
+    LaunchedEffect(Unit) { confirmRequester.requestFocusWhenReady(TAG_UPDATE_DIALOG) }
 
+    // フォーカスが裏へ抜けてしまった場合でも閉じられるようにする最終防衛線。
+    // Compose のキーイベントはフォーカス要素とその祖先にしか届かないため、
+    // 各要素への onKeyEvent ではなく BackHandler で受ける。
+    BackHandler { onDismiss() }
+
+    // 以前は「フォーカスを失ったら150ms後に奪い返す」自前の復帰処理を持っていたが、
+    // ホーム画面側のフォーカス迷子検知と互いに奪い合う形になるため廃止した
+    // (docs/design/focus_management.md の設計方針 F)。
+    // 代わりに MainRootState.isUpdateDialogVisible へ登録し、表示中は背面ツリーを
+    // フォーカス不可にして「そもそも奪われない」ようにしている。
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.8f))
             .zIndex(1000f)
             .focusGroup()
-            .focusProperties { exit = { FocusRequester.Cancel } }
-            .onFocusChanged { isDialogFocused = it.hasFocus },
+            .focusProperties { exit = { FocusRequester.Cancel } },
         contentAlignment = Alignment.Center
     ) {
         Surface(
@@ -205,7 +220,15 @@ fun RobustUpdateDialog(
                 ) {
                     Button(
                         onClick = onDismiss,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .focusRequester(dismissRequester)
+                            .focusProperties {
+                                left = FocusRequester.Cancel
+                                right = confirmRequester
+                                up = FocusRequester.Cancel
+                                down = FocusRequester.Cancel
+                            },
                         scale = ButtonDefaults.scale(focusedScale = 1.05f),
                         colors = ButtonDefaults.colors(
                             containerColor = colors.textPrimary.copy(alpha = 0.1f),
@@ -218,7 +241,13 @@ fun RobustUpdateDialog(
                         onClick = onConfirm,
                         modifier = Modifier
                             .weight(1f)
-                            .focusRequester(confirmRequester),
+                            .focusRequester(confirmRequester)
+                            .focusProperties {
+                                left = dismissRequester
+                                right = FocusRequester.Cancel
+                                up = FocusRequester.Cancel
+                                down = FocusRequester.Cancel
+                            },
                         scale = ButtonDefaults.scale(focusedScale = 1.05f),
                         colors = ButtonDefaults.colors(
                             containerColor = colors.accent,
@@ -282,11 +311,26 @@ fun SyncProgressIndicator(recordViewModel: RecordViewModel, modifier: Modifier =
     }
 }
 
+/**
+ * 録画一覧の同期に失敗したことを知らせるダイアログ。
+ *
+ * 同期エラーの原因はバックエンドへ接続できないことがほとんどで、その場合は接続設定を
+ * 見直すのが解決への近道になる。閉じてもビデオタブを開くたびに同期が走って同じエラーが
+ * 出てしまうため、**このダイアログから直接設定画面へ移動できる**ようにしている。
+ *
+ * フォーカスについて:
+ * このダイアログは画面の上に Box で重ねているだけで、裏のホーム画面の要素はフォーカス可能な
+ * まま残っている。各ボタンの focusProperties で外向きの移動を封じないとフォーカスが裏へ抜け、
+ * ダイアログを操作できなくなる。万一抜けた場合に備えて BackHandler も置いている。
+ */
 @Composable
-fun SyncErrorDialog(errorMessage: String, onRetry: () -> Unit, onDismiss: () -> Unit) {
+fun CertNoticeDialog(onDismiss: () -> Unit) {
     val colors = KomorebiTheme.colors
-    val focusRequester = remember { FocusRequester() }
-    LaunchedEffect(Unit) { delay(300); focusRequester.safeRequestFocus("SyncError") }
+    val closeRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) { closeRequester.requestFocusWhenReady(TAG_CERT_NOTICE_DIALOG) }
+
+    // フォーカスが裏へ抜けてしまった場合でも閉じられるようにする最終防衛線。
+    BackHandler { onDismiss() }
 
     Box(
         modifier = Modifier
@@ -297,7 +341,73 @@ fun SyncErrorDialog(errorMessage: String, onRetry: () -> Unit, onDismiss: () -> 
         Surface(
             shape = RoundedCornerShape(16.dp),
             colors = SurfaceDefaults.colors(containerColor = colors.surface),
-            modifier = Modifier.width(420.dp)
+            modifier = Modifier.width(560.dp)
+        ) {
+            Column(
+                modifier = Modifier.padding(32.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = AppStrings.CERT_NOTICE_TITLE,
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = colors.textPrimary,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(modifier = Modifier.height(16.dp))
+                Text(
+                    text = AppStrings.CERT_NOTICE_MESSAGE,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.textSecondary
+                )
+                Spacer(modifier = Modifier.height(32.dp))
+                Button(
+                    onClick = onDismiss,
+                    colors = ButtonDefaults.colors(
+                        containerColor = colors.textPrimary.copy(alpha = 0.1f),
+                        contentColor = colors.textPrimary
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(closeRequester)
+                        .focusProperties {
+                            left = FocusRequester.Cancel
+                            right = FocusRequester.Cancel
+                            up = FocusRequester.Cancel
+                            down = FocusRequester.Cancel
+                        }
+                ) { Text(AppStrings.CERT_NOTICE_CONFIRM) }
+            }
+        }
+    }
+}
+
+@Composable
+fun SyncErrorDialog(
+    errorMessage: String,
+    onRetry: () -> Unit,
+    onGoToSettings: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = KomorebiTheme.colors
+    val closeRequester = remember { FocusRequester() }
+    val settingsRequester = remember { FocusRequester() }
+    val retryRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) { retryRequester.requestFocusWhenReady(TAG_SYNC_ERROR_DIALOG) }
+
+    // フォーカスが裏へ抜けてしまった場合でも閉じられるようにする最終防衛線。
+    BackHandler { onDismiss() }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.85f)),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            colors = SurfaceDefaults.colors(containerColor = colors.surface),
+            // ボタンが3つ並ぶため、以前(420dp)より広げている
+            modifier = Modifier.width(520.dp)
         ) {
             Column(
                 modifier = Modifier.padding(32.dp),
@@ -326,8 +436,32 @@ fun SyncErrorDialog(errorMessage: String, onRetry: () -> Unit, onDismiss: () -> 
                             containerColor = colors.textPrimary.copy(alpha = 0.1f),
                             contentColor = colors.textPrimary
                         ),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .focusRequester(closeRequester)
+                            .focusProperties {
+                                left = FocusRequester.Cancel
+                                right = settingsRequester
+                                up = FocusRequester.Cancel
+                                down = FocusRequester.Cancel
+                            }
                     ) { Text("閉じる") }
+                    Button(
+                        onClick = onGoToSettings,
+                        colors = ButtonDefaults.colors(
+                            containerColor = colors.textPrimary.copy(alpha = 0.1f),
+                            contentColor = colors.textPrimary
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .focusRequester(settingsRequester)
+                            .focusProperties {
+                                left = closeRequester
+                                right = retryRequester
+                                up = FocusRequester.Cancel
+                                down = FocusRequester.Cancel
+                            }
+                    ) { Text(AppStrings.GO_TO_SETTINGS_SHORT) }
                     Button(
                         onClick = onRetry,
                         colors = ButtonDefaults.colors(
@@ -336,7 +470,13 @@ fun SyncErrorDialog(errorMessage: String, onRetry: () -> Unit, onDismiss: () -> 
                         ),
                         modifier = Modifier
                             .weight(1f)
-                            .focusRequester(focusRequester)
+                            .focusRequester(retryRequester)
+                            .focusProperties {
+                                left = settingsRequester
+                                right = FocusRequester.Cancel
+                                up = FocusRequester.Cancel
+                                down = FocusRequester.Cancel
+                            }
                     ) { Text("再実行") }
                 }
             }

@@ -61,6 +61,49 @@ class MainRootState {
 
     // AIコンシェルジュ
     var isAiConciergeOpen by mutableStateOf(false)
+
+    /**
+     * 同期エラーダイアログを表示中か。
+     *
+     * このダイアログも画面全体を覆う前面オーバーレイなので、設定画面・AIコンシェルジュと同様に
+     * 背面ツリーのフォーカスを止める必要がある。止めないと、ホーム画面の「フォーカス迷子検知」が
+     * ダイアログからフォーカスを奪い返し、ダイアログが表示されたまま操作できなくなる。
+     */
+    var isSyncErrorVisible by mutableStateOf(false)
+
+    /**
+     * アップデート案内ダイアログを表示中か。
+     *
+     * このダイアログも画面全体を覆う前面オーバーレイ(zIndex 1000)なので、背面ツリーの
+     * フォーカスを止める必要がある。止めないと背面のホーム画面がフォーカス可能なまま残り、
+     * 「フォーカス迷子検知」がダイアログからフォーカスを奪い返してしまう。
+     *
+     * 従来はダイアログ側が「フォーカスを失ったら150ms後に奪い返す」という自前の復帰処理を
+     * 持っていたが、これは迷子検知と互いに奪い合う形であり廃止した
+     * (`docs/design/focus_management.md` の設計方針 F)。
+     */
+    var isUpdateDialogVisible by mutableStateOf(false)
+
+    // ★ 追加: HTTPS の証明書検証についての初回案内を表示中か (Issue #136)。
+    // 1.1.x までは検証を省略していたため、更新した利用者へ一度だけ知らせる。
+    var isCertNoticeVisible by mutableStateOf(false)
+
+    /**
+     * 画面全体を覆う前面オーバーレイが表示中か。
+     *
+     * **背面(ホーム画面など)のフォーカスを止める判定は、この1箇所に集約している。**
+     * 以前は `MainRootBackground` の `isBackgroundFocusBlocked` と `HomeLauncherScreen` の
+     * `isFocusSuspended` という2箇所へ個別に登録する必要があり、片方への登録漏れで
+     * 「オーバーレイが表示されているのにフォーカスを奪われて操作できない」という不具合が
+     * 繰り返し発生していた(同期エラーダイアログが両方から漏れていた。PR #123 で修正)。
+     *
+     * 新しい全画面オーバーレイを追加したときは、ここへ足すだけでよい。
+     * 詳細は `docs/design/focus_management.md` の設計方針 D を参照。
+     */
+    val isForegroundOverlayVisible: Boolean
+        get() = isSettingsOpen || isAiConciergeOpen || isSyncErrorVisible ||
+                isUpdateDialogVisible || isCertNoticeVisible
+
     var showAiKeyboardInput by mutableStateOf(false)
     var toastMessage by mutableStateOf<String?>(null)
 

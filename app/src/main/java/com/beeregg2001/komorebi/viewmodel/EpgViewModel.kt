@@ -11,6 +11,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.util.Log
 import androidx.media3.common.util.UnstableApi
+import com.beeregg2001.komorebi.common.LiveChannelCategories
 import com.beeregg2001.komorebi.data.SettingsRepository
 import com.beeregg2001.komorebi.data.model.EpgChannel
 import com.beeregg2001.komorebi.data.model.EpgChannelWrapper
@@ -298,11 +299,6 @@ class EpgViewModel @OptIn(UnstableApi::class)
         _searchResults.value = emptyList()
     }
 
-    // INPUTには番組表がなく、TIFはSKY/BS4Kを独立したカテゴリに分類しない。
-    private fun preloadTypesFor(backend: String): List<String> =
-        if (backend == "TIF") listOf("GR", "BS", "CS", "TV")
-        else listOf("GR", "BS", "CS", "SKY", "BS4K")
-
     /**
      * TIFは最後の表示対象放送日の翌朝04時、ネットワークは従来の現在＋7日を
      * 下回らない終端を使う。標準TvProvider自体には放送日境界を要求しない。
@@ -337,7 +333,7 @@ class EpgViewModel @OptIn(UnstableApi::class)
         preloadJob?.cancel()
         preloadJob = viewModelScope.launch {
             val backend = settingsRepository.backendType.first()
-            preloadEpgDataForSearchNow(availableTypes.filter { it in preloadTypesFor(backend) })
+            preloadEpgDataForSearchNow(availableTypes.filter { it in LiveChannelCategories.epgTypes(backend) })
         }
     }
 
@@ -370,8 +366,8 @@ class EpgViewModel @OptIn(UnstableApi::class)
                     _isPreloading.value = true
                     hasInitialFetched = false
                     observedBackend = backend
-                    // 既存のBS等は維持し、切替先の対象外（TIF専用TV等）だけ修正する。
-                    val available = preloadTypesFor(backend)
+                    // 有効な放送種別は維持する。
+                    val available = LiveChannelCategories.epgTypes(backend)
                     if (type !in available) _selectedBroadcastingType.value = available.first()
                 }
                 mirakurunIp = mIp
@@ -384,7 +380,7 @@ class EpgViewModel @OptIn(UnstableApi::class)
                     preloadJob = viewModelScope.launch {
                         delay(10000)
                         // 旧backendの遅延ジョブは切替時にcancelし、子の並列取得も一括停止。
-                        preloadEpgDataForSearchNow(preloadTypesFor(backend))
+                        preloadEpgDataForSearchNow(LiveChannelCategories.epgTypes(backend))
                     }
 
                 } else if (isInit && hasInitialFetched) {
@@ -416,7 +412,7 @@ class EpgViewModel @OptIn(UnstableApi::class)
         // 途中の放送種別変更で検索母集団が欠けないようにする。
         preloadJob = viewModelScope.launch {
             if (settingsRepository.backendType.first() == "TIF") {
-                preloadEpgDataForSearchNow(preloadTypesFor("TIF"))
+                preloadEpgDataForSearchNow(LiveChannelCategories.epgTypes("TIF"))
             }
         }
     }

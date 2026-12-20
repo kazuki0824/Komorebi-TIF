@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.tv.material3.*
 import coil.compose.rememberAsyncImagePainter
+import com.beeregg2001.komorebi.common.LiveChannelCategories
 import com.beeregg2001.komorebi.data.model.EpgProgram
 import com.beeregg2001.komorebi.data.model.ReserveItem
 import com.beeregg2001.komorebi.ui.epg.engine.*
@@ -109,15 +110,16 @@ fun ModernEpgCanvasEngine_Smooth(
 
     val confirmedBackend by settingsViewModel.confirmedBackendType.collectAsState(initial = null)
     val visibleTabs = remember(availableTypes, confirmedBackend) {
-        val all = listOf(
-            "地デジ" to "GR", "BS" to "BS", "CS" to "CS",
-            "BS4K" to "BS4K", "SKY" to "SKY", "その他" to "TV"
-        )
-        val supported = if (confirmedBackend == "TIF")
-            setOf("GR", "BS", "CS", "TV")
-        else setOf("GR", "BS", "CS", "BS4K", "SKY")
-        all.filter { it.second in supported &&
-            (availableTypes.isEmpty() || it.second in availableTypes) }
+        LiveChannelCategories.epgTypes(confirmedBackend).filter { type ->
+            if (availableTypes.isEmpty()) type != "CATV" else type in availableTypes
+        }.map { type ->
+            val label = when (type) {
+                "GR" -> "地デジ"
+                "TV" -> "その他"
+                else -> type
+            }
+            label to type
+        }
     }
     val subTabFocusRequesters =
         remember(visibleTabs.size) { List(visibleTabs.size) { FocusRequester() } }
@@ -177,7 +179,7 @@ fun ModernEpgCanvasEngine_Smooth(
                 if (now - triggerTime < 1000L && targetCh != null && targetTime != null) {
                     epgState.restoreFocus(targetCh, targetTime)
                     delay(150)
-                    gridFocusRequester.requestFocus()
+                    gridFocusRequester.safeRequestFocus()
                 }
                 epgViewModel.clearEpgFocus()
             }

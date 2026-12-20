@@ -14,7 +14,9 @@ import kotlinx.coroutines.flow.map
 import javax.inject.Inject
 import javax.inject.Singleton
 
-private val Context.dataStore by preferencesDataStore(name = "settings")
+// ★ 修正: キー割り当て (data/keybinding/KeyBindingRepository) も同じストアを使うため internal にした。
+// 設定の一部として扱いたく、別ストアに分けると保存先が二重になる。
+internal val Context.dataStore by preferencesDataStore(name = "settings")
 
 @Singleton
 class SettingsRepository @Inject constructor(
@@ -54,7 +56,9 @@ class SettingsRepository @Inject constructor(
         val COMMENT_OPACITY = stringPreferencesKey("comment_opacity")
         val COMMENT_MAX_LINES = stringPreferencesKey("comment_max_lines")
         val COMMENT_DEFAULT_DISPLAY = stringPreferencesKey("comment_default_display")
+        val LIVE_ENCODING = stringPreferencesKey("live_encoding")
         val LIVE_QUALITY = stringPreferencesKey("live_quality")
+        val VIDEO_ENCODING = stringPreferencesKey("video_encoding")
         val VIDEO_QUALITY = stringPreferencesKey("video_quality")
         val LIVE_SUBTITLE_DEFAULT = stringPreferencesKey("live_subtitle_default")
         val VIDEO_SUBTITLE_DEFAULT = stringPreferencesKey("video_subtitle_default")
@@ -86,6 +90,14 @@ class SettingsRepository @Inject constructor(
         val RECEIVE_BETA_UPDATES = booleanPreferencesKey("receive_beta_updates")
         val HIDE_SUB_CHANNELS = booleanPreferencesKey("hide_sub_channels")
 
+        // ★ 追加: HTTPS の証明書検証を省略するかどうか (既定は検証する)。
+        // ホスト名の照合も同時に省略する。詳細は docs/design/tls_trust.md を参照。
+        val ALLOW_SELF_SIGNED_CERT = booleanPreferencesKey("allow_self_signed_cert")
+
+        // ★ 追加: 証明書検証についての初回案内を表示済みかどうか。
+        // 1.1.x までは検証を常に省略していたため、更新した利用者に一度だけ知らせる。
+        val CERT_NOTICE_SHOWN = booleanPreferencesKey("cert_notice_shown")
+
         val AVAILABLE_STREAM_QUALITIES = stringPreferencesKey("available_stream_qualities")
 
         // ★ 変更: 個別のSMBキーを廃止し、JSONリスト用のキーを新設
@@ -94,6 +106,11 @@ class SettingsRepository @Inject constructor(
         // ★ 追加: 番組表の設定キー
         val EPG_COLUMN_COUNT = stringPreferencesKey("epg_column_count")
         val EPG_FONT_SIZE_SCALE = stringPreferencesKey("epg_font_size_scale")
+
+        // UI 全体の大きさ。LocalDensity の density をこの倍率で上書きすることで、
+        // 文字サイズと余白を含めた UI 全体を縮小し、画面に入る情報量を増やす。
+        // 値は倍率の文字列("1.0" = 標準)。1.0 未満にすると UI が小さくなる。
+        val UI_SCALE = stringPreferencesKey("ui_scale")
         val EPG_VISIBLE_HOURS = stringPreferencesKey("epg_visible_hours")
 
         // ★ 追加: Cloudflare Zero Trust (Cloudflare Access) サービストークン
@@ -156,7 +173,10 @@ class SettingsRepository @Inject constructor(
     val commentMaxLines: Flow<String> = context.dataStore.data.map { it[COMMENT_MAX_LINES] ?: "0" }
     val commentDefaultDisplay: Flow<String> =
         context.dataStore.data.map { it[COMMENT_DEFAULT_DISPLAY] ?: "ON" }
+    val liveEncoding: Flow<String> = context.dataStore.data.map { it[LIVE_ENCODING] ?: "h264" }
     val liveQuality: Flow<String> = context.dataStore.data.map { it[LIVE_QUALITY] ?: "1080p-60fps" }
+    val videoEncoding: Flow<String> =
+        context.dataStore.data.map { it[VIDEO_ENCODING] ?: "h264" }
     val videoQuality: Flow<String> =
         context.dataStore.data.map { it[VIDEO_QUALITY] ?: "1080p-60fps" }
     val liveSubtitleDefault: Flow<String> =
@@ -203,6 +223,10 @@ class SettingsRepository @Inject constructor(
         context.dataStore.data.map { it[RECEIVE_BETA_UPDATES] ?: false }
     val hideSubChannels: Flow<Boolean> =
         context.dataStore.data.map { it[HIDE_SUB_CHANNELS] ?: false }
+    val allowSelfSignedCert: Flow<Boolean> =
+        context.dataStore.data.map { it[ALLOW_SELF_SIGNED_CERT] ?: false }
+    val certNoticeShown: Flow<Boolean> =
+        context.dataStore.data.map { it[CERT_NOTICE_SHOWN] ?: false }
     val availableStreamQualities: Flow<String> =
         context.dataStore.data.map { it[AVAILABLE_STREAM_QUALITIES] ?: "" }
 
@@ -212,6 +236,7 @@ class SettingsRepository @Inject constructor(
     // ★ 追加: 番組表設定の読み込み (デフォルト: 7ch, 等倍サイズ)
     val epgColumnCount: Flow<String> = context.dataStore.data.map { it[EPG_COLUMN_COUNT] ?: "7" }
     val epgFontSizeScale: Flow<String> = context.dataStore.data.map { it[EPG_FONT_SIZE_SCALE] ?: "1.0" }
+    val uiScale: Flow<String> = context.dataStore.data.map { it[UI_SCALE] ?: "1.0" }
     val epgVisibleHours: Flow<String> = context.dataStore.data.map { it[EPG_VISIBLE_HOURS] ?: "6" }
 
     // ★ 追加: Cloudflare Zero Trust サービストークンのFlow
@@ -297,6 +322,13 @@ class SettingsRepository @Inject constructor(
         if (ip.isBlank()) return ""
         return UrlBuilder.formatBaseUrl(ip, port, "http")
     }
+
+    // ★ 追加: 証明書検証を省略するかどうかを同期的に取得する。
+    // OkHttpClient は組み立てる時点で SSLSocketFactory を決める必要があり、
+    // Hilt の @Provides は suspend にできないため NetworkModule から runBlocking で呼ばれる。
+    // 設定を変えても OkHttpClient は @Singleton のため作り直されない (アプリの再起動が要る)。
+    suspend fun getAllowSelfSignedCert(): Boolean =
+        context.dataStore.data.first()[ALLOW_SELF_SIGNED_CERT] ?: false
 
     // ★ 追加: Cloudflare Access サービストークンをヘッダーMapとして取得 (未設定なら空Map)
     suspend fun getCfAccessHeaders(): Map<String, String> {

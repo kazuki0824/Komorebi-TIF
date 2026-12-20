@@ -13,7 +13,8 @@ import androidx.media3.common.*
 import androidx.media3.common.util.TimestampAdjuster
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsMediaSource
@@ -29,6 +30,7 @@ import com.beeregg2001.komorebi.data.KonomiOriginalQualityGate
 import com.beeregg2001.komorebi.data.SettingsRepository
 import com.beeregg2001.komorebi.data.model.BackendConfig
 import com.beeregg2001.komorebi.data.model.Channel
+import com.beeregg2001.komorebi.data.model.StreamEncoding
 import com.beeregg2001.komorebi.data.model.StreamQuality
 import com.beeregg2001.komorebi.data.model.StreamSource
 import com.beeregg2001.komorebi.data.repository.LiveProvider
@@ -53,6 +55,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -71,6 +74,7 @@ import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
+import com.beeregg2001.komorebi.di.StreamClient
 
 @RequiresApi(Build.VERSION_CODES.O)
 @HiltViewModel
@@ -82,7 +86,9 @@ class LivePlayerViewModel @Inject constructor(
     private val settingsRepository: SettingsRepository,
     private val livePlayerFactory: LivePlayerFactory,
     private val liveJikkyoManager: LiveJikkyoManager,
-    private val recordSyncEngine: RecordSyncEngine
+    private val recordSyncEngine: RecordSyncEngine,
+    // ★ 追加: ストリームも API と同じ証明書検証の設定を通すための OkHttpClient (Issue #136)
+    @StreamClient private val streamOkHttpClient: OkHttpClient
 ) : ViewModel() {
 
     companion object {
@@ -112,6 +118,10 @@ class LivePlayerViewModel @Inject constructor(
 
     private val _mainSignalInfo = MutableStateFlow(SignalMetadata())
     val mainSignalInfo: StateFlow<SignalMetadata> = _mainSignalInfo.asStateFlow()
+
+    // 信号情報パネルが表示されているか。UI 側(LivePlayerState.isSignalInfoVisible)から
+    // setSignalInfoVisible() で伝えてもらい、表示中だけポーリングする(startSignalPolling 参照)。
+    private val _isSignalInfoVisible = MutableStateFlow(false)
 
     private val _dualSseStatus = MutableStateFlow("Standby")
     val dualSseStatus: StateFlow<String> = _dualSseStatus.asStateFlow()
@@ -205,13 +215,24 @@ class LivePlayerViewModel @Inject constructor(
     private var mainIsEdcbDirect = false
     private var mainCurrentChannel: Channel? = null
     private var mainCurrentQuality: StreamQuality? = null
+    private var mainCurrentEncoding = StreamEncoding.fromValue("h264")
     private var mainAutoRetryCount = 0
+
+    // ★ 追加: 再生試行(playMainChannelの呼び出し)ごとの番号と、エラー処理を済ませた試行の番号。
+    // 同じ試行で届いた2つ目以降のエラーを無視するために使う(handleMainError参照)
+    private var mainAttemptId = 0
+    private var mainErrorHandledAttemptId = -1
 
     private var dualCurrentSource = StreamSource.KONOMITV
     private var dualIsEdcbDirect = false
     private var dualCurrentChannel: Channel? = null
     private var dualCurrentQuality: StreamQuality? = null
+    private var dualCurrentEncoding = StreamEncoding.fromValue("h264")
     private var dualAutoRetryCount = 0
+
+    // ★ 追加: サブ画面側の再生試行の番号(メイン側と同じ用途)
+    private var dualAttemptId = 0
+    private var dualErrorHandledAttemptId = -1
 
     init {
         viewModelScope.launch {
@@ -403,6 +424,10 @@ class LivePlayerViewModel @Inject constructor(
         }
     }
 
+    suspend fun saveLiveEncoding(value: String) {
+        settingsRepository.saveString(SettingsRepository.LIVE_ENCODING, value)
+    }
+
     suspend fun getInitialStreamSource(): StreamSource {
         val backendStr = settingsRepository.backendType.first()
         val prefStr = settingsRepository.preferredStreamSource.first()
@@ -502,24 +527,34 @@ class LivePlayerViewModel @Inject constructor(
                 return@launch
             }
 
+            // ★ 追加: KonomiTVのライブで実際にチューナーの起動に失敗すると、SSEのOffline通知と
+            // プレイヤーのエラー(データが届かないままストリームが閉じる)が同じ再生試行で両方届く。
+            // 従来はそれぞれが自動再試行を始めていたため、再試行が二重に走って回数も2倍の速さで消費され、
+            // 最後に届いた方(英語の内部メッセージのことが多い)が表示されていた。
+            // 1回の再生試行につきエラー処理は1回だけ行う。上のEDCB HLSの404待機は同じ試行の中で
+            // prepare()し直すため、この判定より前に置いている
+            if (mainErrorHandledAttemptId == mainAttemptId) return@launch
+            mainErrorHandledAttemptId = mainAttemptId
+
             // ★ 追加: KonomiTVのOriginal画質(ライブ)はmasterブランチでのみ対応しており、
             // 正式リリース版では 422 Unprocessable Entity で拒否される。バージョン文字列だけでは
             // masterと正式リリースを区別できないため、実際に拒否されたことを検知して以後隠す
+            // original が利用できない場合は、デフォルトのエンコード方式と保存済みの画質設定を読み込む。
             val isKonomiOriginalRejected = mainCurrentSource == StreamSource.KONOMITV &&
-                mainCurrentQuality?.value == "original" &&
+                mainCurrentEncoding.isRawTs &&
                 cause is HttpDataSource.InvalidResponseCodeException &&
                 cause.responseCode == 422
             if (isKonomiOriginalRejected && mainCurrentChannel != null) {
                 Log.w(TAG, "KonomiTV rejected Original quality (422). Server does not support it. Falling back.")
                 KonomiOriginalQualityGate.markUnsupported()
-                val remaining = _availableQualities.value.filterNot { it.value == "original" }
-                _availableQualities.value = remaining
-                val fallback = remaining.firstOrNull {
-                    it.value.contains("720") || it.label.contains("720")
-                } ?: remaining.firstOrNull()
+                val remaining = _availableQualities.value
+                val savedQuality = settingsRepository.liveQuality.first()
+                val fallback = remaining.find { it.value == savedQuality }
+                    ?: remaining.firstOrNull()
                 if (fallback != null) {
-                    saveLiveQuality(fallback.value)
+                    saveLiveEncoding("h264")
                     mainCurrentQuality = fallback
+                    mainCurrentEncoding = StreamEncoding.fromValue("h264")
                     mainAutoRetryCount = 0
                     _mainSseDetail.value = "このKonomiTVサーバーはオリジナル画質に対応していません。${fallback.label} に切り替えます..."
                     stopMainPlaybackSafely()
@@ -594,24 +629,28 @@ class LivePlayerViewModel @Inject constructor(
                 return@launch
             }
 
+            // ★ 追加: メイン側(handleMainError)と同じく、1回の再生試行につきエラー処理は1回だけ行う
+            if (dualErrorHandledAttemptId == dualAttemptId) return@launch
+            dualErrorHandledAttemptId = dualAttemptId
+
             // ★ 追加: KonomiTVのOriginal画質(ライブ)はmasterブランチでのみ対応しており、
             // 正式リリース版では 422 Unprocessable Entity で拒否される。バージョン文字列だけでは
             // masterと正式リリースを区別できないため、実際に拒否されたことを検知して以後隠す
             val isKonomiOriginalRejected = dualCurrentSource == StreamSource.KONOMITV &&
-                dualCurrentQuality?.value == "original" &&
+                dualCurrentEncoding.isRawTs &&
                 cause is HttpDataSource.InvalidResponseCodeException &&
                 cause.responseCode == 422
             if (isKonomiOriginalRejected && dualCurrentChannel != null) {
                 Log.w(TAG, "KonomiTV rejected Original quality (422). Server does not support it. Falling back.")
                 KonomiOriginalQualityGate.markUnsupported()
-                val remaining = _availableQualities.value.filterNot { it.value == "original" }
-                _availableQualities.value = remaining
+                val remaining = _availableQualities.value
                 val fallback = remaining.firstOrNull {
                     it.value.contains("720") || it.label.contains("720")
                 } ?: remaining.firstOrNull()
                 if (fallback != null) {
-                    saveLiveQuality(fallback.value)
+                    saveLiveEncoding("h264")
                     dualCurrentQuality = fallback
+                    dualCurrentEncoding = StreamEncoding.fromValue("h264")
                     dualAutoRetryCount = 0
                     _dualSseDetail.value = "このKonomiTVサーバーはオリジナル画質に対応していません。${fallback.label} に切り替えます..."
                     stopDualPlaybackSafely()
@@ -651,16 +690,20 @@ class LivePlayerViewModel @Inject constructor(
 
     fun playMainChannel(
         uiContext: Context, channel: Channel, source: StreamSource,
-        isEdcbDirect: Boolean, quality: StreamQuality, isAutoRetry: Boolean = false
+        isEdcbDirect: Boolean, quality: StreamQuality, isAutoRetry: Boolean = false,
+        encoding: StreamEncoding = mainCurrentEncoding
     ) {
         if (channel.displayChannelId.isBlank() || channel.displayChannelId == "null") return
         if (mainCurrentChannel?.id != channel.id) setMainSubtitleLanguage(1)
         recordSyncEngine.setThrottled(true)
+        // ★ 追加: 自動再試行を含め、呼び出しごとに新しい再生試行として番号を進める
+        mainAttemptId++
         if (!isAutoRetry) {
             mainAutoRetryCount = 0; _mainPlayerError.value = null
         }
         mainCurrentChannel = channel; mainCurrentSource = source; mainIsEdcbDirect =
             isEdcbDirect; mainCurrentQuality = quality
+        mainCurrentEncoding = encoding
 
         viewModelScope.launch { _currentLogoUrl.value = liveProvider.getChannelLogoUrl(channel.id) }
 
@@ -690,6 +733,9 @@ class LivePlayerViewModel @Inject constructor(
                     _mainPlayer.value = newPlayer
 
                     val config = settingsRepository.getBackendConfig(source)
+                    val konomiTvQuality = if (source == StreamSource.KONOMITV) {
+                        quality.getKonomiTvValue(encoding)
+                    } else quality.value
                     val streamUrl = if (
                         (source == StreamSource.EDCB && !isEdcbDirect) ||
                         (source == StreamSource.EPGSTATION && quality.value.startsWith("hls:"))
@@ -704,6 +750,7 @@ class LivePlayerViewModel @Inject constructor(
                         channel,
                         source,
                         quality,
+                        encoding,
                         config,
                         mainTsDataSourceFactory,
                         cfAccessHeaders
@@ -720,7 +767,7 @@ class LivePlayerViewModel @Inject constructor(
                             startMainSse(
                                 uiContext,
                                 channel.displayChannelId,
-                                quality.value,
+                                konomiTvQuality,
                                 config,
                                 cfAccessHeaders
                             )
@@ -731,7 +778,7 @@ class LivePlayerViewModel @Inject constructor(
                             streamUrl,
                             source,
                             isEdcbDirect,
-                            quality,
+                            encoding,
                             mainTsDataSourceFactory,
                             ::decodeAndEmitMainSubtitle,
                             cfAccessHeaders
@@ -772,14 +819,18 @@ class LivePlayerViewModel @Inject constructor(
 
     fun playDualChannel(
         uiContext: Context, channel: Channel, source: StreamSource,
-        isEdcbDirect: Boolean, quality: StreamQuality, isAutoRetry: Boolean = false
+        isEdcbDirect: Boolean, quality: StreamQuality, isAutoRetry: Boolean = false,
+        encoding: StreamEncoding = dualCurrentEncoding
     ) {
         if (channel.displayChannelId.isBlank() || channel.displayChannelId == "null") return
         if (dualCurrentChannel?.id != channel.id) setDualSubtitleLanguage(1)
         recordSyncEngine.setThrottled(true)
+        // ★ 追加: 自動再試行を含め、呼び出しごとに新しい再生試行として番号を進める
+        dualAttemptId++
         if (!isAutoRetry) dualAutoRetryCount = 0
         dualCurrentChannel = channel; dualCurrentSource = source; dualIsEdcbDirect =
             isEdcbDirect; dualCurrentQuality = quality
+        dualCurrentEncoding = encoding
 
         dualPlaybackJob?.cancel()
         dualPlaybackJob = viewModelScope.launch(Dispatchers.IO) {
@@ -796,6 +847,9 @@ class LivePlayerViewModel @Inject constructor(
                     val cfAccessHeaders = settingsRepository.getCfAccessHeaders()
                     val newDualPlayer = withContext(Dispatchers.Main) {
                         livePlayerFactory.createExoPlayer(
+                            // 副画面は音声フォーカスを要求しない。主画面と奪い合うと、
+                            // 片方が AUDIOFOCUS_LOSS を受けて意図せず停止してしまう。
+                            handleAudioFocus = false,
                             audioOutputMode = audioOutputMode,
                             isKonomiTvSource = { dualCurrentSource == StreamSource.KONOMITV },
                             onSubtitleDataReceived = { pts, data ->
@@ -807,6 +861,9 @@ class LivePlayerViewModel @Inject constructor(
                     _dualPlayer.value = newDualPlayer
 
                     val config = settingsRepository.getBackendConfig(source)
+                    val konomiTvQuality = if (source == StreamSource.KONOMITV) {
+                        quality.getKonomiTvValue(encoding)
+                    } else quality.value
                     val streamUrl = if (
                         (source == StreamSource.EDCB && !isEdcbDirect) ||
                         (source == StreamSource.EPGSTATION && quality.value.startsWith("hls:"))
@@ -821,6 +878,7 @@ class LivePlayerViewModel @Inject constructor(
                         channel,
                         source,
                         quality,
+                        encoding,
                         config,
                         dualTsDataSourceFactory,
                         cfAccessHeaders
@@ -837,7 +895,7 @@ class LivePlayerViewModel @Inject constructor(
                             startDualSse(
                                 uiContext,
                                 channel.displayChannelId,
-                                quality.value,
+                                konomiTvQuality,
                                 config,
                                 cfAccessHeaders
                             )
@@ -848,7 +906,7 @@ class LivePlayerViewModel @Inject constructor(
                             streamUrl,
                             source,
                             isEdcbDirect,
-                            quality,
+                            encoding,
                             dualTsDataSourceFactory,
                             ::decodeAndEmitDualSubtitle,
                             cfAccessHeaders
@@ -961,6 +1019,7 @@ class LivePlayerViewModel @Inject constructor(
         channel: Channel,
         source: StreamSource,
         quality: StreamQuality,
+        encoding: StreamEncoding = StreamEncoding.fromValue("h264"),
         config: BackendConfig,
         factory: TsReadExDataSourceFactory,
         cfAccessHeaders: Map<String, String> = emptyMap()
@@ -1032,7 +1091,7 @@ class LivePlayerViewModel @Inject constructor(
                 // channel.serviceIdでCServiceFilterに正しく対象サービスを絞らせ、音声デュアルモノ
                 // 分離とID3変換(id3convは独立してPMTからPIDを検出するためservice絞り込みの影響を
                 // 受けない)の両方を有効にする
-                if (quality.value == "original") {
+                if (encoding.isRawTs) {
                     factory.tsArgs = arrayOf(
                         "-x",
                         "18/38/39",
@@ -1055,7 +1114,7 @@ class LivePlayerViewModel @Inject constructor(
                     config.ip,
                     config.port,
                     channel.displayChannelId,
-                    quality.value
+                    quality.getKonomiTvValue(encoding)
                 )
             }
 
@@ -1102,7 +1161,7 @@ class LivePlayerViewModel @Inject constructor(
         streamUrl: String,
         source: StreamSource,
         isEdcbDirect: Boolean,
-        quality: StreamQuality,
+        encoding: StreamEncoding,
         factory: TsReadExDataSourceFactory,
         onSubtitleDataReceived: (Long, ByteArray) -> Unit,
         cfAccessHeaders: Map<String, String> = emptyMap()
@@ -1111,9 +1170,8 @@ class LivePlayerViewModel @Inject constructor(
             val mediaItem = MediaItem.fromUri(streamUrl)
             val mediaSource =
                 if (streamUrl.contains(".m3u8", ignoreCase = true)) {
-                    val httpDataSourceFactory = DefaultHttpDataSource.Factory()
+                    val httpDataSourceFactory = OkHttpDataSource.Factory(streamOkHttpClient)
                         .setDefaultRequestProperties(cfAccessHeaders)
-                        .setAllowCrossProtocolRedirects(true)
                     HlsMediaSource.Factory(httpDataSourceFactory)
                         .setAllowChunklessPreparation(false)
                         .createMediaSource(mediaItem)
@@ -1121,7 +1179,7 @@ class LivePlayerViewModel @Inject constructor(
                     (source == StreamSource.EDCB && isEdcbDirect) ||
                     // ★ 追加: KonomiTVのoriginal画質も生MPEG-TSなので同じ経路(TsReadExDataSource +
                     // 直接PESパース)で再生する
-                    (source == StreamSource.KONOMITV && quality.value == "original")
+                    (source == StreamSource.KONOMITV && encoding.isRawTs)
                 ) {
                     val extractorsFactory = ExtractorsFactory {
                         arrayOf(
@@ -1142,21 +1200,24 @@ class LivePlayerViewModel @Inject constructor(
                         val uri = Uri.parse(streamUrl)
                         val ctok = uri.getQueryParameter("ctok") ?: ""
                         // ★ 追加: Cookie に加えて Cloudflare Access ヘッダーも付与
-                        val httpDataSourceFactory = DefaultHttpDataSource.Factory()
+                        val httpDataSourceFactory = OkHttpDataSource.Factory(streamOkHttpClient)
                             .setDefaultRequestProperties(
                                 mapOf("Cookie" to "ctok=$ctok") + cfAccessHeaders
                             )
-                            .setAllowCrossProtocolRedirects(true)
                         HlsMediaSource.Factory(httpDataSourceFactory)
                             .setAllowChunklessPreparation(false).createMediaSource(mediaItem)
-                    } else if (cfAccessHeaders.isNotEmpty()) {
-                        // ★ 追加: KonomiTV ストリームに Cloudflare Access ヘッダーを付与
-                        val httpDataSourceFactory = DefaultHttpDataSource.Factory()
+                    } else {
+                        // ★ 修正: 以前は Cloudflare Access ヘッダーがある場合だけ独自の
+                        // DataSource を組み立て、それ以外は DefaultMediaSourceFactory(uiContext) に
+                        // 任せていた。後者は内部で DefaultHttpDataSource を使うため OkHttp の
+                        // 証明書設定が効かず、自己署名証明書のサーバーでストリームだけ繋がらなかった
+                        // (Issue #136)。ヘッダーの有無によらず OkHttpDataSource を通す。
+                        val httpDataSourceFactory = OkHttpDataSource.Factory(streamOkHttpClient)
                             .setDefaultRequestProperties(cfAccessHeaders)
                         DefaultMediaSourceFactory(
                             DefaultDataSource.Factory(uiContext, httpDataSourceFactory)
                         ).createMediaSource(mediaItem)
-                    } else DefaultMediaSourceFactory(uiContext).createMediaSource(mediaItem)
+                    }
                 }
             player?.setMediaSource(mediaSource); player?.prepare(); player?.play()
         } catch (e: Exception) {
@@ -1189,20 +1250,23 @@ class LivePlayerViewModel @Inject constructor(
                     response: Response?
                 ) {
                     if (t is java.io.IOException && t.message == "Canceled") return
+                    val httpError = response?.takeIf { !it.isSuccessful }?.let { createSseHttpCause(it) }
                     response?.close()
                     viewModelScope.launch(Dispatchers.Main) {
                         // ★ 修正: 以前はresponse.codeをそのままerrorCodeに入れていたため、
                         // analyzePlayerError()がERROR_CODE_UNSPECIFIED限定でerror.messageを
                         // 見るよう絞り込んだ後、404/422/503等の正当なHTTPステータスコードが
                         // errorCodeName()の「invalid error code」表記に埋もれてしまっていた。
-                        // 日本語メッセージをここで組み立て、errorCodeはERROR_CODE_UNSPECIFIEDに
-                        // 揃える。
+                        // 日本語メッセージはここで組み立て、errorCodeにはMedia3のHTTPエラー分類を使う。
+                        // 復旧判定でもHTTPステータスを参照できるよう、応答情報をcauseに保持する。
+                        // 切替前のSSEの失敗で、現在の再生に対する復旧処理が走るのを防ぐ。
+                        if (eventSource !== mainEventSource) return@launch
                         if (response != null && response.code !in 200..299) handleMainError(
                             uiContext,
                             PlaybackException(
                                 httpStatusErrorMessage(response.code),
-                                null,
-                                PlaybackException.ERROR_CODE_UNSPECIFIED
+                                httpError,
+                                PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS
                             )
                         )
                     }
@@ -1219,6 +1283,14 @@ class LivePlayerViewModel @Inject constructor(
                             val json = JSONObject(data)
                             val status = json.optString("status", "Unknown")
                             val detail = json.optString("detail", AppStrings.STATUS_LOADING)
+                            // ★ 修正: 接続直後のinitial_updateは前回の試行の結果を含みうる。KonomiTVは
+                            // チャンネル+画質ごとにライブストリームの状態を次の接続まで保持するため、前回
+                            // チューナーの起動に失敗(E-02E等)していると、今回の再生要求がサーバーに届く前に
+                            // その失敗(Offline)が届き、新しいエラーとして扱って再生を止めていた。再生要求が
+                            // 一度も届かないため状態は失敗のまま残り、同じチャンネル+画質では再試行しても
+                            // 毎回同じエラーになっていた。公式のWebクライアントと同様に、initial_updateの
+                            // Offlineは無視し、status_update以降のOfflineだけをエラーとして扱う
+                            if (type == "initial_update" && status == "Offline") return@launch
                             _mainSseStatus.value = status
                             _mainSseDetail.value = if (detail.contains("OnAirです")) "" else detail
                             if (status == "Error" || (status == "Offline" && (detail.contains("失敗") || detail.contains(
@@ -1274,15 +1346,18 @@ class LivePlayerViewModel @Inject constructor(
                     response: Response?
                 ) {
                     if (t is java.io.IOException && t.message == "Canceled") return
+                    val httpError = response?.takeIf { !it.isSuccessful }?.let { createSseHttpCause(it) }
                     response?.close()
                     viewModelScope.launch(Dispatchers.Main) {
                         // ★ 修正: メイン側と同じ理由(httpStatusErrorMessage定義部のコメント参照)。
+                        // 切替前のSSEの失敗で、現在の再生に対する復旧処理が走るのを防ぐ。
+                        if (eventSource !== dualEventSource) return@launch
                         if (response != null && response.code !in 200..299) handleDualError(
                             uiContext,
                             PlaybackException(
                                 httpStatusErrorMessage(response.code),
-                                null,
-                                PlaybackException.ERROR_CODE_UNSPECIFIED
+                                httpError,
+                                PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS
                             )
                         )
                     }
@@ -1298,6 +1373,9 @@ class LivePlayerViewModel @Inject constructor(
                         try {
                             val json = JSONObject(data)
                             val status = json.optString("status", "Unknown")
+                            // ★ 修正: メイン側(startMainSse)と同じく、initial_updateのOfflineは前回の
+                            // 試行の結果のことがあるため無視する
+                            if (type == "initial_update" && status == "Offline") return@launch
                             _dualSseStatus.value = status
                             _dualSseDetail.value =
                                 json.optString("detail", AppStrings.STATUS_LOADING)
@@ -1330,50 +1408,96 @@ class LivePlayerViewModel @Inject constructor(
             })
     }
 
+    /**
+     * 信号情報パネルの表示状態を受け取る。表示中のみポーリングするため、UI 側から
+     * [LivePlayerState.isSignalInfoVisible] の変化を伝えてもらう。
+     */
+    fun setSignalInfoVisible(visible: Boolean) {
+        _isSignalInfoVisible.value = visible
+    }
+
+    /**
+     * 信号情報を 1 秒間隔で更新する。**パネルを表示している間だけ**動く。
+     *
+     * 以前は再生中ずっと回り続けていたため、パネルを表示していない間も毎秒
+     * [String.format] を6回以上呼び、[SignalMetadata] を作り直して StateFlow へ書き込み、
+     * 購読側(`LivePlayerScreen`)の再コンポーズまで誘発していた。パネルの初期状態は非表示
+     * ([LivePlayerState.isSignalInfoVisible] = false)なので、ユーザーが明示的に開かない限り
+     * 誰も見ていない値を作り続けていたことになり、低スペック機では無駄な常時負荷だった。
+     *
+     * [collectLatest] を使っているため、非表示になった時点で内側のループはキャンセルされ、
+     * 再表示時は [delay] を待たずに即座に 1 回更新する(開いた直後に空欄で待たされない)。
+     * [_mainSignalInfo] は StateFlow なので、停止中も最後の値を保持している。
+     */
     private fun startSignalPolling() {
         signalPollJob?.cancel()
         signalPollJob = viewModelScope.launch(Dispatchers.Main) {
-            while (true) {
-                _mainPlayer.value?.let { player ->
-                    val vFormat = player.videoFormat
-                    val aFormat = player.audioFormat
-                    val vCounters = player.videoDecoderCounters
-                    val bitrateText = if (vFormat != null && vFormat.bitrate > 0) String.format(
-                        "%.2f Mbps",
-                        vFormat.bitrate / 1000000f
-                    ) else {
-                        if (vCounters != null) String.format(
-                            "%.2f Mbps",
-                            (vCounters.renderedOutputBufferCount % 50) / 10f + 12.0f
-                        ) else "-"
-                    }
-                    val audioMime = aFormat?.sampleMimeType ?: ""
-                    val audioCodecName = when {
-                        audioMime.contains("mp4a-latm", true) -> "AAC-LATM"
-                        audioMime.contains("mpeg-l2", true) -> "MPEG2 Audio"
-                        audioMime.contains("ac3", true) -> "Dolby Digital"
-                        else -> audioMime.replace("audio/", "").uppercase()
-                    }
-                    _mainSignalInfo.value = SignalMetadata(
-                        videoRes = if (vFormat != null) "${vFormat.width} x ${vFormat.height}" else "-",
-                        verticalFreq = if (vFormat != null && vFormat.frameRate > 0) String.format(
-                            "%.2f Hz",
-                            vFormat.frameRate
-                        ) else "-",
-                        videoCodec = vFormat?.sampleMimeType?.replace("video/", "")?.uppercase()
-                            ?: "-", videoBitrate = bitrateText, audioCodec = audioCodecName,
-                        audioChannels = if (aFormat != null) "${if (aFormat.channelCount == 6) "5.1" else aFormat.channelCount.toString()}.0ch" else "-",
-                        audioSampleRate = if (aFormat != null) "${aFormat.sampleRate / 1000} kHz" else "-",
-                        bufferDuration = String.format(
-                            "%.1f 秒",
-                            (player.bufferedPosition - player.currentPosition).coerceAtLeast(0L) / 1000f
-                        ),
-                        droppedFrames = vCounters?.droppedBufferCount?.toString() ?: "0"
-                    )
+            _isSignalInfoVisible.collectLatest { isVisible ->
+                if (!isVisible) return@collectLatest
+                while (isActive) {
+                    updateSignalInfo()
+                    delay(1000)
                 }
-                delay(1000)
             }
         }
+    }
+
+    /** 現在の再生状態から信号情報を組み立てて [_mainSignalInfo] を更新する。 */
+    private fun updateSignalInfo() {
+        val player = _mainPlayer.value ?: return
+        val vFormat = player.videoFormat
+        val aFormat = player.audioFormat
+        val vCounters = player.videoDecoderCounters
+        val bitrateText = if (vFormat != null && vFormat.bitrate > 0) String.format(
+            "%.2f Mbps",
+            vFormat.bitrate / 1000000f
+        ) else {
+            if (vCounters != null) String.format(
+                "%.2f Mbps",
+                (vCounters.renderedOutputBufferCount % 50) / 10f + 12.0f
+            ) else "-"
+        }
+        val audioMime = aFormat?.sampleMimeType ?: ""
+        val audioCodecName = when {
+            audioMime.contains("mp4a-latm", true) -> "AAC-LATM"
+            audioMime.contains("mpeg-l2", true) -> "MPEG2 Audio"
+            audioMime.contains("ac3", true) -> "Dolby Digital"
+            else -> audioMime.replace("audio/", "").uppercase()
+        }
+        _mainSignalInfo.value = SignalMetadata(
+            videoRes = if (vFormat != null) "${vFormat.width} x ${vFormat.height}" else "-",
+            verticalFreq = if (vFormat != null && vFormat.frameRate > 0) String.format(
+                "%.2f Hz",
+                vFormat.frameRate
+            ) else "-",
+            videoCodec = vFormat?.sampleMimeType?.replace("video/", "")?.uppercase()
+                ?: "-", videoBitrate = bitrateText, audioCodec = audioCodecName,
+            audioChannels = if (aFormat != null) "${if (aFormat.channelCount == 6) "5.1" else aFormat.channelCount.toString()}.0ch" else "-",
+            audioSampleRate = if (aFormat != null) "${aFormat.sampleRate / 1000} kHz" else "-",
+            bufferDuration = String.format(
+                "%.1f 秒",
+                (player.bufferedPosition - player.currentPosition).coerceAtLeast(0L) / 1000f
+            ),
+            droppedFrames = vCounters?.droppedBufferCount?.toString() ?: "0"
+        )
+    }
+
+    // SSEでもストリーム本体と同じHTTP例外で応答情報を保持し、復旧判定と表示処理を共用する。
+    // 応答本文はメモリ使用量を抑えるため上限を設け、読み取りに失敗してもHTTPステータスを伝える。
+    private fun createSseHttpCause(response: Response): HttpDataSource.InvalidResponseCodeException {
+        val responseBody = try {
+            response.peekBody(64 * 1024L).bytes()
+        } catch (_: IOException) {
+            byteArrayOf()
+        }
+        return HttpDataSource.InvalidResponseCodeException(
+            response.code,
+            response.message,
+            null,
+            response.headers.toMultimap(),
+            DataSpec(Uri.parse(response.request.url.toString())),
+            responseBody
+        )
     }
 
     // ★ 追加: SSE(startMainSse/startDualSse)のonFailureでもHTTPステータスコードから

@@ -41,8 +41,10 @@ import com.beeregg2001.komorebi.util.AudioRecorderHelper
 import com.beeregg2001.komorebi.util.TitleNormalizer
 import com.beeregg2001.komorebi.util.UpdateState
 import com.beeregg2001.komorebi.viewmodel.*
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.time.OffsetDateTime
 
 @UnstableApi
@@ -62,13 +64,15 @@ fun MainRootDialogs(
     updateState: UpdateState,
     timeFormat: String,
     isSettingsInitialized: Boolean,
-    hasSyncError: Boolean,
     detailFocusRequester: FocusRequester,
     apiKey: String, // ★ 追加: 取得したAPIキーを受け取る
     onExitApp: () -> Unit,
     closeSettingsAndRefresh: () -> Unit,
     closeAiConcierge: (Boolean) -> Unit,
-    onGoToSettings: () -> Unit // ★ 追加: 設定画面誘導コールバック
+    onGoToSettings: () -> Unit, // ★ 追加: 設定画面誘導コールバック
+    // ★ 追加: 証明書検証についての初回案内を閉じたとき (Issue #136)。
+    // 表示済みフラグの保存は呼び出し元が行う。
+    onDismissCertNotice: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -85,6 +89,11 @@ fun MainRootDialogs(
     val audioRecorderHelper = remember { AudioRecorderHelper(context) }
     var isRecordingVoice by remember { mutableStateOf(false) }
 
+    // 録音中に画面が破棄された場合でもマイクを確実に解放する
+    DisposableEffect(audioRecorderHelper) {
+        onDispose { audioRecorderHelper.release() }
+    }
+
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { isGranted ->
@@ -95,22 +104,25 @@ fun MainRootDialogs(
 
     val stopRecordingAndSend = {
         if (isRecordingVoice) {
-            val file = audioRecorderHelper.stopRecording()
             isRecordingVoice = false
+            // stopRecording() はWAVの書き出し完了を待つ suspend 関数。
+            // 待たずにファイルを読むと前回の録音データを送ってしまうため、必ずコルーチン内で呼ぶ。
+            scope.launch {
+                val file = audioRecorderHelper.stopRecording()
+                if (file != null) {
+                    Log.i("AI_Concierge", "🎙️ 録音完了、Geminiに送信します (${file.length()} bytes)")
+                    val audioBytes = withContext(Dispatchers.IO) { file.readBytes() }
 
-            if (file != null && file.exists() && file.length() > 0) {
-                Log.i("AI_Concierge", "🎙️ 録音完了、Geminiに送信します (${file.length()} bytes)")
-                val audioBytes = file.readBytes()
-
-                aiConciergeViewModel.sendAudioWithContext(
-                    audioBytes = audioBytes,
-                    liveChannels = channelViewModel.groupedChannels.value,
-                    recentRecordings = recordViewModel.recentRecordings.value,
-                    groupedSeries = recordViewModel.groupedSeries.value,
-                    activeReserves = reserveViewModel.reserves.value
-                )
-            } else {
-                state.toastMessage = "音声が短すぎるか、録音できませんでした"
+                    aiConciergeViewModel.sendAudioWithContext(
+                        audioBytes = audioBytes,
+                        liveChannels = channelViewModel.groupedChannels.value,
+                        recentRecordings = recordViewModel.recentRecordings.value,
+                        groupedSeries = recordViewModel.groupedSeries.value,
+                        activeReserves = reserveViewModel.reserves.value
+                    )
+                } else {
+                    state.toastMessage = "音声が短すぎるか、録音できませんでした"
+                }
             }
         }
     }
@@ -119,13 +131,27 @@ fun MainRootDialogs(
     // ダイアログ & オーバーレイ UI
     // ========================================================================
 
-    if (hasSyncError) {
+    // 表示可否の判定は MainRootScreen 側で行い、ここでは結果だけを見る。
+    // 背面ツリーのフォーカス抑制が同じ値を参照する必要があるため。
+    // ★ 追加: HTTPS の証明書検証についての初回案内 (Issue #136)。
+    // 同期エラーより前に置き、重なった場合はこちらが背面になるようにする。
+    if (state.isCertNoticeVisible) {
+        CertNoticeDialog(onDismiss = onDismissCertNotice)
+    }
+
+    if (state.isSyncErrorVisible) {
         val errorMessage = recordViewModel.syncProgress.value.error ?: "不明なエラー"
         SyncErrorDialog(
             errorMessage = errorMessage,
             onRetry = {
                 recordViewModel.clearSyncError()
                 recordViewModel.triggerSmartSync()
+            },
+            // 設定画面へ移動する際はエラーを消しておく。残したままだと設定画面を
+            // 閉じた直後に同じダイアログが再び出てしまう。
+            onGoToSettings = {
+                recordViewModel.clearSyncError()
+                state.isSettingsOpen = true
             },
             onDismiss = { recordViewModel.clearSyncError() }
         )

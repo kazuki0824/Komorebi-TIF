@@ -9,6 +9,7 @@ data class ChannelApiResponse(
     @SerializedName("CS") val cs: List<Channel>? = null,
     @SerializedName("SKY") val sky: List<Channel>? = null,
     @SerializedName("BS4K") val bs4k: List<Channel>? = null,
+    @SerializedName("CATV") val catv: List<Channel>? = null,
     // TIFの汎用放送入力とHDMI等のパススルー入力。既存APIには影響しない。
     val others: List<Channel>? = null,
     val inputs: List<Channel>? = null

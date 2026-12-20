@@ -37,6 +37,7 @@ import com.beeregg2001.komorebi.data.model.RecordedVideo
 import com.beeregg2001.komorebi.viewmodel.*
 import com.beeregg2001.komorebi.ui.theme.AppTheme
 import com.beeregg2001.komorebi.ui.theme.KomorebiTheme
+import com.beeregg2001.komorebi.util.UpdateState
 import com.beeregg2001.komorebi.ui.theme.getSeasonalBackgroundBrush
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -400,9 +401,19 @@ fun MainRootScreen(
                         endMinute = 59,
                         excludeKeyword = "",
                         isTitleOnly = false,
-                        broadcastType = "GR,BS,BS4K,CS,SKY",
+                        // broadcast_type は「すべて / 無料のみ / 有料のみ」の3択で、
+                        // 放送波の種別を並べるフィールドではない。KonomiTV 側は
+                        // Literal['All', 'FreeOnly', 'PaidOnly'] のため、以前渡していた
+                        // "GR,BS,BS4K,CS,SKY" はバリデーションで弾かれて HTTP 422 になっていた
+                        // (EDCB 側は == "FreeOnly" / == "PaidOnly" の比較なので既定動作に落ちていた)。
+                        broadcastType = "All",
                         isFuzzySearch = true,
-                        duplicateScope = "SameTitle",
+                        // duplicate_title_check_scope も同様に3択
+                        // (None / SameChannelOnly / AllChannels)。"SameTitle" は不正値で、
+                        // KonomiTV では 422 の原因になっていた。EDCB 側の変換は
+                        // 「"None" 以外なら重複チェック有効」「"AllChannels" ならサービス横断」
+                        // なので、"SameChannelOnly" にすると従来の EDCB 挙動と一致する。
+                        duplicateScope = "SameChannelOnly",
                         priority = 3,
                         isEventRelay = true,
                         isExactRecord = true,
@@ -475,6 +486,33 @@ fun MainRootScreen(
     val hasSyncError by remember(recordViewModel) {
         recordViewModel.syncProgress.map { it.error != null }.distinctUntilChanged()
     }.collectAsState(initial = false)
+
+    // 同期エラーダイアログの表示可否はここで一元的に判定し、state 経由で共有する。
+    // ダイアログ本体(MainRootDialogs)の表示条件と、背面ツリーのフォーカス抑制
+    // (MainRootBackground の isBackgroundFocusBlocked / HomeLauncherScreen の
+    //  フォーカス迷子検知) が同じ値を見る必要があるため。
+    //
+    // 初期設定が未完了のうちは表示しない。接続先が無いのだから失敗して当然であり、
+    // 初回起動時に「初期設定が必要です」の案内と重なってしまう。
+    LaunchedEffect(hasSyncError, isSettingsInitialized) {
+        state.isSyncErrorVisible = hasSyncError && isSettingsInitialized
+    }
+
+    // ★ 追加: HTTPS の証明書検証についての初回案内 (Issue #136)。
+    // 1.1.x までは検証を省略していたため、更新した利用者へ一度だけ知らせる。
+    // 初期設定が未完了のうちは出さない。接続先すら無い段階で証明書の話をしても仕方がなく、
+    // 「初期設定が必要です」の案内と重なってしまうため。
+    val certNoticeShown by settingsViewModel.certNoticeShown.collectAsState()
+    LaunchedEffect(certNoticeShown, isSettingsInitialized) {
+        state.isCertNoticeVisible = !certNoticeShown && isSettingsInitialized
+    }
+
+    // アップデート案内ダイアログも同様に、表示条件をここで一元化しておく。
+    // 実際の描画は MainRootDialogs 側だが、背面ツリーのフォーカスを止める判定
+    // (MainRootState.isForegroundOverlayVisible) がこの値を見る。
+    LaunchedEffect(updateState) {
+        state.isUpdateDialogVisible = updateState is UpdateState.UpdateAvailable
+    }
     val isEpgReady by epgViewModel.isInitialLoadComplete.collectAsState()
 
     val mirakurunIp by settingsViewModel.mirakurunIp.collectAsState(initial = "")
@@ -845,6 +883,17 @@ fun MainRootScreen(
                                         state.isMiniPlayerMode = true; state.toastMessage =
                                         "ミニプレイヤーに変更しました"
                                     },
+                                    // ★ 追加: リモコンの番組表キーから直接開く (項目5 段階3)。
+                                    // 視聴を終了してから、表示中のタブ順で番組表へ移る。
+                                    onOpenGuide = {
+                                        val guideIndex = tabs.indexOf("番組表")
+                                        if (guideIndex >= 0) {
+                                            state.selectedChannel = null
+                                            state.isReturningFromPlayer = true
+                                            state.isMiniPlayerMode = false
+                                            state.currentTabIndex = guideIndex
+                                        }
+                                    },
                                     timeFormat = timeFormat
                                 )
                             } else if (state.selectedProgram != null) {
@@ -959,7 +1008,6 @@ fun MainRootScreen(
                 updateState = updateState,
                 timeFormat = timeFormat,
                 isSettingsInitialized = isSettingsInitialized,
-                hasSyncError = hasSyncError,
                 detailFocusRequester = detailFocusRequester,
                 apiKey = geminiApiKey,
                 onExitApp = onExitApp,
@@ -975,6 +1023,10 @@ fun MainRootScreen(
                     state.settingsInitialCategoryIndex = 8
                     state.settingsInitialFocusItemIndex = 2
                     state.isSettingsOpen = true
+                },
+                onDismissCertNotice = {
+                    state.isCertNoticeVisible = false
+                    settingsViewModel.markCertNoticeShown()
                 }
             )
         }

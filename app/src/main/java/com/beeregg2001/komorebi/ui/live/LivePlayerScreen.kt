@@ -40,10 +40,11 @@ import com.beeregg2001.komorebi.common.AppStrings
 import com.beeregg2001.komorebi.data.SettingsRepository
 import com.beeregg2001.komorebi.data.repository.tif.TifInput
 import com.beeregg2001.komorebi.viewmodel.*
-import com.beeregg2001.komorebi.common.safeRequestFocus
-import com.beeregg2001.komorebi.common.safeRequestFocusWithRetry
+import com.beeregg2001.komorebi.common.requestFocusWhenReady
+import com.beeregg2001.komorebi.data.KonomiOriginalQualityGate
 import com.beeregg2001.komorebi.data.model.AudioMode
 import com.beeregg2001.komorebi.data.model.Channel
+import com.beeregg2001.komorebi.data.model.StreamEncoding
 import com.beeregg2001.komorebi.data.model.StreamQuality
 import com.beeregg2001.komorebi.data.model.StreamSource
 import com.beeregg2001.komorebi.ui.subtitle.NativeCaptionOverlay
@@ -56,6 +57,9 @@ import java.util.Collections
 import android.graphics.Color as AndroidColor
 import master.flame.danmaku.controller.IDanmakuView
 import master.flame.danmaku.danmaku.model.BaseDanmaku
+import dagger.hilt.android.EntryPointAccessors
+import com.beeregg2001.komorebi.di.KeyBindingEntryPoint
+import com.beeregg2001.komorebi.data.keybinding.KeyBindingResolver
 
 private const val TAG = "LivePlayerScreen"
 
@@ -80,6 +84,9 @@ fun LivePlayerScreen(
     onShowToast: (String) -> Unit,
     isPiPMode: Boolean = false,
     onPiPRequested: () -> Unit = {},
+    // ★ 追加: リモコンの番組表キーから直接開くため (項目5 段階3)。
+    // キーが割り当てられていなければ呼ばれない。
+    onOpenGuide: () -> Unit = {},
     channelViewModel: ChannelViewModel = hiltViewModel(),
     reserveViewModel: ReserveViewModel? = null,
     settingsViewModel: SettingsViewModel = hiltViewModel(),
@@ -129,6 +136,7 @@ fun LivePlayerScreen(
             onShowToast = onShowToast,
             isPiPMode = isPiPMode,
             onPiPRequested = onPiPRequested,
+            onOpenGuide = onOpenGuide,
             channelViewModel = channelViewModel,
             reserveViewModel = reserveViewModel ?: hiltViewModel(),
             settingsViewModel = settingsViewModel,
@@ -159,6 +167,7 @@ private fun NetworkLivePlayerScreen(
     onShowToast: (String) -> Unit,
     isPiPMode: Boolean = false,
     onPiPRequested: () -> Unit = {},
+    onOpenGuide: () -> Unit,
     channelViewModel: ChannelViewModel = hiltViewModel(),
     reserveViewModel: ReserveViewModel = hiltViewModel(),
     settingsViewModel: SettingsViewModel = hiltViewModel(),
@@ -229,6 +238,8 @@ private fun NetworkLivePlayerScreen(
         }
         if (ps.previousQuality != null) {
             ps.currentQuality = ps.previousQuality!!
+            ps.previousEncoding?.let { ps.currentEncoding = it }
+            ps.previousEncoding = null
             onShowToast("元の画質に復帰しました")
             ps.previousQuality = null
         }
@@ -254,7 +265,35 @@ private fun NetworkLivePlayerScreen(
     }
     val subtitleEnabledState =
         rememberSaveable(liveSubtitleDefaultStr) { mutableStateOf(liveSubtitleDefaultStr == "ON") }
+
+    // ★ 追加: キー割り当てを読み込んで反映する (項目5 段階3)。
+    // Flow を購読しているため、設定画面で変えると再起動せずに反映される。
+    val keyBindingContext = LocalContext.current
+    LaunchedEffect(keyBindingContext) {
+        runCatching {
+            EntryPointAccessors.fromApplication(
+                keyBindingContext.applicationContext,
+                KeyBindingEntryPoint::class.java
+            ).keyBindingRepository().bindings.collect { ps.keyBindings = KeyBindingResolver(it) }
+        }.onFailure {
+            // 読み込めなくても既定値で動くので、視聴そのものは止めない
+            Log.w("LivePlayerScreen", "キー割り当ての読み込みに失敗したため既定値を使う", it)
+        }
+    }
     val isSubtitleEnabled by subtitleEnabledState
+
+    // ★ 修正: 字幕の切り替えをここへまとめ、サブメニューとリモコンの字幕キーの
+    // 両方から呼ぶようにした。以前はキー側がトーストを出しておらず、
+    // 切り替わったのかどうか利用者から分からなかった。
+    val toggleSubtitle: () -> Unit = {
+        subtitleEnabledState.value = !subtitleEnabledState.value
+        onShowToast(
+            String.format(
+                AppStrings.TOAST_SUBTITLE_CHANGED,
+                if (subtitleEnabledState.value) AppStrings.STATE_SHOW else AppStrings.STATE_HIDE
+            )
+        )
+    }
 
     val reserves by reserveViewModel.reserves.collectAsState()
     val activeReserve = remember(reserves, currentChannelItem.programPresent?.id) {
@@ -312,9 +351,17 @@ private fun NetworkLivePlayerScreen(
 
     val availableQualities by livePlayerViewModel.availableQualities.collectAsState(initial = StreamQuality.DEFAULT_QUALITIES)
     val isQualitiesLoaded by livePlayerViewModel.isQualitiesLoaded.collectAsState()
+    val availableEncodings = StreamEncoding.available(!KonomiOriginalQualityGate.isUnsupported())
     val loadedQualitiesKey by livePlayerViewModel.loadedQualitiesKey.collectAsState()
 
     val currentLiveQualityStr by settingsViewModel.liveQuality.collectAsState()
+    val savedLiveEncoding by settingsViewModel.liveEncoding.collectAsState()
+    LaunchedEffect(savedLiveEncoding) {
+        if (savedLiveEncoding.isNotBlank()) {
+            ps.currentEncoding = StreamEncoding.fromValue(savedLiveEncoding, availableEncodings)
+            if (KonomiOriginalQualityGate.isUnsupported()) ps.previousEncoding = null
+        }
+    }
 
     LaunchedEffect(mainError, mainStatus, mainDetail, mainSignal) {
         ps.playerError = mainError
@@ -326,6 +373,13 @@ private fun NetworkLivePlayerScreen(
     LaunchedEffect(dualStatus, dualDetail) {
         ps.dualSseStatus = dualStatus
         ps.dualSseDetail = dualDetail
+    }
+
+    // 信号情報パネルの表示状態を ViewModel へ伝える。
+    // ViewModel 側はこれを見て、パネルを表示している間だけ 1 秒間隔のポーリングを回す
+    // (非表示中も回し続けると、誰も見ていない値の組み立てと再コンポーズが毎秒発生する)。
+    LaunchedEffect(ps.isSignalInfoVisible) {
+        livePlayerViewModel.setSignalInfoVisible(ps.isSignalInfoVisible)
     }
 
     var isSourceInitialized by remember { mutableStateOf(false) }
@@ -363,7 +417,8 @@ private fun NetworkLivePlayerScreen(
         }
     }
 
-    LaunchedEffect(isPiPMode) {
+    LaunchedEffect(isPiPMode, savedLiveEncoding, isQualitiesLoaded) {
+        if (isPiPMode && !isQualitiesLoaded) return@LaunchedEffect
         if (isPiPMode) {
             // ★ 修正: EPGStationの直接(生TS)再生もMIRAKURUN/EDCBと同じ重量パイプライン(TsExtractor)を使うため、
             // HLS再生時を除きダウングレード対象に含める
@@ -376,7 +431,7 @@ private fun NetworkLivePlayerScreen(
                     onShowToast("負荷軽減のためKonomiTVソースに切り替えました")
                 }
             } else if (ps.currentStreamSource == StreamSource.KONOMITV &&
-                ps.currentQuality.value == "original" && allowMirakurunDual != "ON"
+                ps.currentEncoding.isRawTs && allowMirakurunDual != "ON"
             ) {
                 // ★ 追加: KonomiTVのoriginal画質もMIRAKURUN/EDCB同様の重量な生TSパイプラインを
                 // 使うため、ソース切替の代わりに画質を通常画質へダウングレードする
@@ -386,9 +441,11 @@ private fun NetworkLivePlayerScreen(
                 // デュアル表示時フォールバックと同じ基準(720p)に揃える。
                 val fallback = availableQualities.firstOrNull {
                     it.value.contains("720") || it.label.contains("720")
-                } ?: availableQualities.firstOrNull { it.value != "original" }
+                } ?: availableQualities.firstOrNull()
                 if (fallback != null) {
                     ps.previousQuality = ps.currentQuality
+                    ps.previousEncoding = ps.currentEncoding
+                    ps.currentEncoding = StreamEncoding.fromValue("h264")
                     ps.currentQuality = fallback
                     onShowToast("負荷軽減のため画質を ${fallback.label} に変更しました")
                 }
@@ -403,6 +460,8 @@ private fun NetworkLivePlayerScreen(
             }
             if (!ps.isDualDisplayMode && ps.previousQuality != null) {
                 ps.currentQuality = ps.previousQuality!!
+                ps.previousEncoding?.let { ps.currentEncoding = it }
+                ps.previousEncoding = null
                 onShowToast("元の画質に復帰しました")
                 ps.previousQuality = null
             }
@@ -488,6 +547,7 @@ private fun NetworkLivePlayerScreen(
         ps.isEdcbDirect,
         ps.retryKey,
         ps.currentQuality,
+        ps.currentEncoding,
         isSourceInitialized,
         isQualitiesLoaded
     ) {
@@ -505,9 +565,12 @@ private fun NetworkLivePlayerScreen(
             channel = currentChannelItem,
             source = ps.currentStreamSource,
             isEdcbDirect = ps.isEdcbDirect,
-            quality = ps.currentQuality
+            quality = ps.currentQuality,
+            encoding = ps.currentEncoding
         )
-        delay(300); mainFocusRequester.safeRequestFocus(TAG)
+        // 再生開始後にプレイヤー本体へフォーカスを当てる。固定で300ms待っていたが、
+        // 受け皿のノードは既に配置されているため待つ必要はない。
+        mainFocusRequester.requestFocusWhenReady(TAG)
     }
 
     LaunchedEffect(
@@ -517,6 +580,7 @@ private fun NetworkLivePlayerScreen(
         ps.isDualDisplayMode,
         ps.retryKey,
         ps.currentQuality,
+        ps.currentEncoding,
         isSourceInitialized,
         isQualitiesLoaded
     ) {
@@ -536,7 +600,8 @@ private fun NetworkLivePlayerScreen(
                 channel = rightChannel,
                 source = ps.currentStreamSource,
                 isEdcbDirect = ps.isEdcbDirect,
-                quality = ps.currentQuality
+                quality = ps.currentQuality,
+                encoding = ps.currentEncoding
             )
         } else {
             livePlayerViewModel.stopDualPlayer()
@@ -641,29 +706,31 @@ private fun NetworkLivePlayerScreen(
 
     LaunchedEffect(isMiniListOpen) {
         if (isMiniListOpen) {
-            channelViewModel.fetchChannels(); delay(200)
-            // ★ 修正: 単発のsafeRequestFocus()だと、ホーム画面がプレイヤー表示中も破棄されず
-            // 常駐するようになった影響で、レイアウト確定前にフォーカス要求が来て失敗すると
-            // そのまま復帰しない(=方向キー/決定キーが効かない)ことがあったため、リトライ版に変更する。
+            channelViewModel.fetchChannels()
+            // ★ 修正: 1回だけのフォーカス要求だと、ホーム画面がプレイヤー表示中も破棄されず
+            // 常駐するようになった影響で、レイアウト確定前に要求が来て失敗すると
+            // そのまま復帰しない(=方向キー/決定キーが効かない)ことがあった。
             // さらに、ホーム画面側の項目が持っていた古い論理フォーカスがcanFocus=false化後も
             // 内部的に残留し、新規のrequestFocus()を阻害することがあるため、まず明示的にクリアする。
             focusManager.clearFocus(force = true)
-            listFocusRequester.safeRequestFocusWithRetry(TAG, maxRetries = 10, delayMillis = 50)
+            // 要求先は ChannelListOverlay の LazyRow の該当チャンネル項目であり、
+            // 一覧の取得とスクロールが終わるまでアタッチされない。通信を待つため
+            // フレーム数を多めに取る(既に一覧があれば即座に成功して待ち時間ゼロ)。
+            listFocusRequester.requestFocusWhenReady(TAG, maxFrames = 45)
         } else if (!currentIsManualOverlay && !currentIsSubMenuOpen && !isPiPMode && ps.lCropMode == LCropMode.HIDDEN) {
-            delay(100)
             focusManager.clearFocus(force = true)
-            mainFocusRequester.safeRequestFocusWithRetry(TAG, maxRetries = 10, delayMillis = 50)
+            mainFocusRequester.requestFocusWhenReady(TAG)
         }
     }
 
     LaunchedEffect(isSubMenuOpen) {
         if (isSubMenuOpen && !isPiPMode) {
-            delay(150); subMenuFocusRequester.safeRequestFocus(TAG)
+            subMenuFocusRequester.requestFocusWhenReady(TAG)
         } else if (!isSubMenuOpen && !isMiniListOpen && !isPiPMode && ps.lCropMode == LCropMode.HIDDEN) {
             // ★ 追加: サブメニューを閉じるとフォーカスを持っていた項目ごと破棄されるため、
             // 明示的にプレイヤー本体へフォーカスを戻す。
             // (戻さないとフォーカスが迷子になり、以降の十字キー/決定キーが効かなくなる)
-            delay(100); mainFocusRequester.safeRequestFocus(TAG)
+            mainFocusRequester.requestFocusWhenReady(TAG)
         }
     }
 
@@ -671,8 +738,8 @@ private fun NetworkLivePlayerScreen(
     // 切り替え後にフォーカスをプレイヤー本体へ引き戻す。
     LaunchedEffect(ps.isDualDisplayMode) {
         if (!isPiPMode && !isMiniListOpen && !isSubMenuOpen && ps.lCropMode == LCropMode.HIDDEN) {
-            delay(200)
-            mainFocusRequester.safeRequestFocusWithRetry(TAG, maxRetries = 5, delayMillis = 60)
+            // 切り替えで受け皿ノードが作り直されるため、配置を待ってから当てる
+            mainFocusRequester.requestFocusWhenReady(TAG)
         }
     }
 
@@ -701,7 +768,20 @@ private fun NetworkLivePlayerScreen(
                     onMiniListToggle = onMiniListToggle,
                     onShowToast = onShowToast,
                     onPiPRequested = onPiPRequested,
-                    onBackPressed = onBackPressed
+                    onBackPressed = onBackPressed,
+                    onOpenGuide = onOpenGuide,
+                    onToggleCaptions = toggleSubtitle,
+                    // 割り当てのないキーを記録し、設定画面で確認できるようにする
+                    onUnassignedKey = { code ->
+                        scope.launch {
+                            runCatching {
+                                EntryPointAccessors.fromApplication(
+                                    keyBindingContext.applicationContext,
+                                    KeyBindingEntryPoint::class.java
+                                ).keyBindingRepository().recordUnassignedKey(code)
+                            }
+                        }
+                    }
                 )
             }
     ) {
@@ -813,11 +893,8 @@ private fun NetworkLivePlayerScreen(
             LCropOverlay(
                 state = ps,
                 onClose = {
-                    ps.lCropMode = LCropMode.HIDDEN; scope.launch {
-                    delay(200); mainFocusRequester.safeRequestFocus(
-                    TAG
-                )
-                }
+                    ps.lCropMode = LCropMode.HIDDEN
+                    scope.launch { mainFocusRequester.requestFocusWhenReady(TAG) }
                 })
         }
 
@@ -935,11 +1012,9 @@ private fun NetworkLivePlayerScreen(
                     if (!ps.isDualDisplayMode) onChannelSelect(selectedChannel) else {
                         if (ps.activeDualPlayerIndex == 0) onChannelSelect(selectedChannel) else ps.dualRightChannel =
                             selectedChannel
-                    }; onMiniListToggle(false); scope.launch {
-                    delay(200); mainFocusRequester.safeRequestFocus(
-                    TAG
-                )
-                }
+                    }
+                    onMiniListToggle(false)
+                    scope.launch { mainFocusRequester.requestFocusWhenReady(TAG) }
                 },
                 getLogoUrl = { channelId -> channelViewModel.getChannelLogoUrl(channelId) },
                 shouldCropLogo = shouldCropLogo,
@@ -962,6 +1037,7 @@ private fun NetworkLivePlayerScreen(
                 subtitleLanguages = activeSubtitleLanguages,
                 currentSubtitleLanguageId = currentSubtitleLanguageId,
                 currentQuality = ps.currentQuality,
+                currentEncoding = ps.currentEncoding,
                 isCommentEnabled = isCommentEnabled,
                 isLCropEnabled = ps.lCropEnabled,
                 isRecording = isRecording,
@@ -982,7 +1058,7 @@ private fun NetworkLivePlayerScreen(
                                 onShowToast("負荷軽減のためKonomiTVソースに切り替えました")
                             }
                         } else if (ps.currentStreamSource == StreamSource.KONOMITV &&
-                            ps.currentQuality.value == "original" && allowMirakurunDual != "ON"
+                            ps.currentEncoding.isRawTs && allowMirakurunDual != "ON"
                         ) {
                             // ★ 追加: KonomiTVのoriginal画質もMIRAKURUN/EDCB同様の重量な生TSパイプラインを
                             // 使うため、ソース切替の代わりに画質を通常画質へダウングレードする
@@ -992,9 +1068,11 @@ private fun NetworkLivePlayerScreen(
                 // デュアル表示時フォールバックと同じ基準(720p)に揃える。
                 val fallback = availableQualities.firstOrNull {
                     it.value.contains("720") || it.label.contains("720")
-                } ?: availableQualities.firstOrNull { it.value != "original" }
+                } ?: availableQualities.firstOrNull()
                             if (fallback != null) {
                                 ps.previousQuality = ps.currentQuality
+                                ps.previousEncoding = ps.currentEncoding
+                                ps.currentEncoding = StreamEncoding.fromValue("h264")
                                 ps.currentQuality = fallback
                                 onShowToast("負荷軽減のため画質を ${fallback.label} に変更しました")
                             }
@@ -1036,6 +1114,7 @@ private fun NetworkLivePlayerScreen(
                     }
                 },
                 availableQualities = availableQualities,
+                availableEncodings = availableEncodings,
                 allowHeavyDual = allowMirakurunDual == "ON",
                 focusRequester = subMenuFocusRequester,
                 onSourceSelect = { source, isDirect ->
@@ -1064,15 +1143,7 @@ private fun NetworkLivePlayerScreen(
                     }
                     onShowToast("音声: ${if (ps.currentAudioMode == AudioMode.MAIN) "主音声" else "副音声"}")
                 },
-                onSubtitleToggle = {
-                    subtitleEnabledState.value = !subtitleEnabledState.value
-                    onShowToast(
-                        String.format(
-                            AppStrings.TOAST_SUBTITLE_CHANGED,
-                            if (subtitleEnabledState.value) AppStrings.STATE_SHOW else AppStrings.STATE_HIDE
-                        )
-                    )
-                },
+                onSubtitleToggle = toggleSubtitle,
                 onSubtitleLanguageToggle = {
                     val nextLanguageId = if (currentSubtitleLanguageId == 1) 2 else 1
                     if (isDualSubtitleActive) {
@@ -1085,6 +1156,14 @@ private fun NetworkLivePlayerScreen(
                         "字幕言語: 第${nextLanguageId}言語" +
                             (selectedLanguage?.let { "・${it.displayName}" } ?: "")
                     )
+                },
+                onEncodingSelect = { encoding ->
+                    ps.currentEncoding = encoding
+                    scope.launch {
+                        livePlayerViewModel.saveLiveEncoding(encoding.value)
+                        onShowToast(String.format(AppStrings.TOAST_ENCODING_CHANGED, encoding.label))
+                    }
+                    onSubMenuToggle(false)
                 },
                 onQualitySelect = {
                     if (ps.currentQuality != it) {
