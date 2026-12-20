@@ -504,38 +504,6 @@ class RecordViewModelRegressionTest {
     }
 
     @Test
-    fun delayedEpgstationSeriesReplyCannotRepopulateRevokedRecordingCategories() = runBlocking {
-        ownerBackend.value = "EPGSTATION"
-        val started = CountDownLatch(1)
-        val release = CountDownLatch(1)
-        val grouped = SeriesProjection(
-            seriesName = "Previous EPGStation series", programCount = 2, representativeVideoId = 111,
-            isEpisodic = true, genres = null, directThumbnailUrl = null,
-            apiThumbnailUrl = null, lastAiredAt = null
-        )
-        Mockito.doReturn(listOf(grouped)).`when`(programDaoUnderTest).getGroupedSeries()
-        Mockito.doReturn(listOf(ChannelProjection("old", "GR", "Old channel")))
-            .`when`(programDaoUnderTest).getDistinctChannels()
-        Mockito.doAnswer {
-            started.countDown()
-            check(release.await(15, TimeUnit.SECONDS))
-            null
-        }.`when`(seriesProvider).getSeriesList()
-        try {
-            cacheReady.value = true
-            syncState.value = SyncProgress(isSyncing = false)
-            assertTrue(started.await(15, TimeUnit.SECONDS))
-            cacheReady.value = false
-            ownerGeneration.value += 1
-            ownerBackend.value = "EDCB"
-            release.countDown()
-            withTimeout(10_000L) { viewModel.groupedSeries.first { it.isEmpty() } }
-            assertTrue(viewModel.groupedChannels.value.isEmpty())
-        } finally { release.countDown() }
-    }
-
-
-    @Test
     fun onePagingSubscriptionPublishesRowsOnlyWhileCacheOwnershipIsReady(): Unit = runBlocking {
         val ownedRow = RecordedProgramEntity(
             id = 88, title = "owned paging row",
@@ -963,13 +931,20 @@ class RecordViewModelRegressionTest {
             ownerGeneration.value++
             ownerBackend.value = "EDCB"
             syncState.value = SyncProgress(isSyncing = true)
+            // Observe the old reply checking ownership inside the publication lock.
+            // Reacquiring the same lock waits until that decision has completed.
+            val lock = sync.recordPublicationLock
+            val checked = CountDownLatch(1)
+            Mockito.doAnswer {
+                if (Thread.holdsLock(lock)) checked.countDown()
+                cacheReady
+            }.`when`(sync).recordCacheReady
             releaseApi.countDown()
-            // Allow the suspended EPGStation classification to finish while the
-            // owner is revoked. Then publish a distinct new-owner ready event.
-            withTimeout(10_000L) {
-                while (viewModel.isSeriesLoading.value) kotlinx.coroutines.delay(10L)
+            assertTrue("old reply did not check ownership", checked.await(15, TimeUnit.SECONDS))
+            synchronized(lock) {
+                assertTrue(viewModel.groupedSeries.value.isEmpty())
+                assertTrue(viewModel.groupedChannels.value.isEmpty())
             }
-            kotlinx.coroutines.delay(100L)
             syncState.value = SyncProgress(isSyncing = false)
             cacheReady.value = true
             withTimeout(15_000L) {

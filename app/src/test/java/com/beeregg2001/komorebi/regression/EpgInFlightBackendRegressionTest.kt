@@ -549,7 +549,10 @@ class EpgInFlightBackendRegressionTest {
     @Test
     fun homeFetchCannotSuppressForegroundResult() = concurrentDisplay(true)
 
-    private fun concurrentDisplay(home: Boolean) = runBlocking {
+    @Test
+    fun silentPrefetchCannotSuppressForegroundFailure() = concurrentDisplay(false, fail = true)
+
+    private fun concurrentDisplay(home: Boolean, fail: Boolean = false) = runBlocking {
         val backend = MutableStateFlow("KONOMITV")
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)
@@ -563,6 +566,7 @@ class EpgInFlightBackendRegressionTest {
             if (calls.incrementAndGet() == 1) {
                 entered.countDown()
                 check(release.await(30, TimeUnit.SECONDS))
+                if (fail) throw IllegalStateException("display failure")
             }
             programs
         }.`when`(provider).getEpgProgramsForBackend("KONOMITV", startStr, endStr, "GR")
@@ -585,8 +589,9 @@ class EpgInFlightBackendRegressionTest {
             release.countDown()
         }
         val values = withTimeout(30_000L) { display.await() }
-        assertEquals("Same backend, same range, successful foreground response must be delivered", 1, values.size)
-        assertEquals(programs, values.single().getOrThrow())
+        assertEquals("Foreground request must deliver its own result", 1, values.size)
+        if (fail) assertEquals("display failure", values.single().exceptionOrNull()?.message)
+        else assertEquals(programs, values.single().getOrThrow())
     }
 
 }
