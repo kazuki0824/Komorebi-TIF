@@ -685,9 +685,9 @@ class HomeLauncherHistoryUiRegressionTest {
                             groupedChannels = mapOf("GR" to listOf(selected)),
                             reserves = emptyList(), updateState = UpdateState.Idle,
                             timeFormat = "24H", isSettingsInitialized = true,
-                            hasSyncError = false, detailFocusRequester = FocusRequester(),
+                            detailFocusRequester = FocusRequester(),
                             apiKey = "", onExitApp = {}, closeSettingsAndRefresh = {},
-                            closeAiConcierge = {}, onGoToSettings = {}
+                            closeAiConcierge = {}, onGoToSettings = {}, onDismissCertNotice = {}
                         )
                     }
                 }

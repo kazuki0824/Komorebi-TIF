@@ -99,10 +99,10 @@ class MainRootDialogEpochUiRegressionTest {
                     reserves = emptyList(),
                     updateState = UpdateState.Idle,
                     timeFormat = "24H",
-                    isSettingsInitialized = true, hasSyncError = false,
+                    isSettingsInitialized = true,
                     detailFocusRequester = FocusRequester(), apiKey = "",
                     onExitApp = {}, closeSettingsAndRefresh = {},
-                    closeAiConcierge = {}, onGoToSettings = {}
+                    closeAiConcierge = {}, onGoToSettings = {}, onDismissCertNotice = {}
                 )
             }
         }

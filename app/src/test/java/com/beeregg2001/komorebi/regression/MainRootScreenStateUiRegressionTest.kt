@@ -107,6 +107,7 @@ class MainRootScreenStateUiRegressionTest {
         Mockito.`when`(settingsVm.geminiApiKey).thenReturn(MutableStateFlow(""))
         Mockito.`when`(settingsVm.appTheme).thenReturn(MutableStateFlow("MONOTONE"))
         Mockito.`when`(settingsVm.isSettingsInitialized).thenReturn(MutableStateFlow(true))
+        Mockito.`when`(settingsVm.certNoticeShown).thenReturn(MutableStateFlow(true))
         Mockito.`when`(settingsVm.startupChannel).thenReturn(startup)
         Mockito.`when`(settingsVm.mirakurunIp).thenReturn(MutableStateFlow(""))
         Mockito.`when`(settingsVm.mirakurunPort).thenReturn(MutableStateFlow(""))
