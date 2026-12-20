@@ -8,6 +8,9 @@ plugins {
     alias(libs.plugins.baselineprofile)
 }
 
+// Enable only for the regression suite, never for a normal debug APK.
+val regressionFixtures = providers.gradleProperty("regressionFixtures").orNull == "true"
+
 android {
     namespace = "com.beeregg2001.komorebi"
     compileSdk = 35
@@ -75,6 +78,8 @@ android {
         // Robolectric resolves its SDK JAR at test runtime, outside Gradle's
         // repository resolution. Avoid Maven Central's shared-runner 429s.
         unitTests.all {
+            // The normal-memory orphan deletion scenario also requires more than two CPUs.
+            if (regressionFixtures) it.jvmArgs("-XX:ActiveProcessorCount=4")
             it.systemProperty(
                 "robolectric.dependency.repo.url",
                 "https://maven-central.storage-download.googleapis.com/maven2/"
@@ -82,9 +87,9 @@ android {
             it.systemProperty("robolectric.dependency.repo.id", "google-maven-central-mirror")
         }
     }
-    // Test-only font stubs: production font binaries are absent from this repo.
-    // Applied to the debug variant only; release resources remain unchanged.
-    sourceSets.getByName("debug").res.srcDir("src/test/fixtures/debug-res")
+    if (regressionFixtures) {
+        sourceSets.getByName("debug").res.srcDir("src/test/fixtures/debug-res")
+    }
     buildFeatures {
         compose = true
         buildConfig = true // ★ BuildConfigクラスの生成を有効化
@@ -145,10 +150,9 @@ dependencies {
     testImplementation("org.mockito:mockito-core:5.12.0")
     // Robolectric-hosted Compose semantics regression tests.
     testImplementation("androidx.compose.ui:ui-test-junit4")
-    debugImplementation("androidx.compose.ui:ui-test-manifest")
+    if (regressionFixtures) debugImplementation("androidx.compose.ui:ui-test-manifest")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
     testImplementation("androidx.test:core:1.6.1")
-    testImplementation("androidx.room:room-testing:2.7.0-alpha11")
 
     // 1. Compose BOM を最新に近いバージョンに更新 (ここが最重要)
     // 2023.10.01 だと Tv-Foundation 1.0.0-alpha11 と互換性がありません

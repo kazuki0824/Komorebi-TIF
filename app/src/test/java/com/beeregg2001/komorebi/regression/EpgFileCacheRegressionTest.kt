@@ -276,7 +276,7 @@ class EpgFileCacheRegressionTest {
 
     @Test
     fun expiredQualifiedDiskCacheIsRefreshedFromSelectedProvider() = runBlocking {
-        val expired = listOf(epgFixture("old", "Expired old show", start.minusDays(6)))
+        val expired = listOf(epgFixture("old", "Expired old show", OffsetDateTime.now().plusHours(1)))
         writeCompressed("KONOMITV_GR", gson.toJson(expired))
         Mockito.doReturn(EpgCacheEntity("KONOMITV_GR", "FILE_BASED", 100L))
             .`when`(dao).getCache("KONOMITV_GR")

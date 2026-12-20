@@ -13,11 +13,8 @@ import com.beeregg2001.komorebi.data.model.KonomiHistoryProgram
 import com.beeregg2001.komorebi.data.model.KonomiProgram
 import com.beeregg2001.komorebi.data.repository.KonomiRepository
 import com.beeregg2001.komorebi.data.repository.WatchHistoryRepository
-import com.google.gson.Gson
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.take
-import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
@@ -35,7 +32,6 @@ import com.beeregg2001.komorebi.data.repository.LastChannelRepository
 import com.beeregg2001.komorebi.util.AppUpdater
 import com.beeregg2001.komorebi.util.UpdateState
 import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.async
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -104,8 +100,8 @@ class WatchHistoryRepositoryRegressionTest {
         selectedBackend.value = "EDCB"
         repository.saveAllToLocalHistory(listOf(history(1, "Konomi 1"), history(2, "Konomi 2")), "KONOMITV")
         assertTrue(repository.getLocalWatchHistory().first().isEmpty())
-        assertTrue(repository.isHistoryOwnedBy(1, "KONOMITV"))
-        assertFalse(repository.isHistoryOwnedBy(1, "EDCB"))
+        assertNotNull(repository.getHistoryEntityById(1, "KONOMITV"))
+        assertNull(repository.getHistoryEntityById(1, "EDCB"))
         assertEquals(listOf("Konomi 1", "Konomi 2"),
             repository.getHistoryEntitiesByIds(listOf(1, 2), "KONOMITV")
                 .sortedBy { it.id }.map { it.title })

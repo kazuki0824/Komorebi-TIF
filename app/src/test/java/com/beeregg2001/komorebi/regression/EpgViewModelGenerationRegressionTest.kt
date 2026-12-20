@@ -51,6 +51,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class EpgViewModelGenerationRegressionTest {
+    private val startup = MutableStateFlow(false)
     private val mainDispatcher = UnconfinedTestDispatcher()
     private lateinit var backend: MutableStateFlow<String>
     private lateinit var repository: EpgRepository
@@ -62,7 +63,7 @@ class EpgViewModelGenerationRegressionTest {
         backend = MutableStateFlow("KONOMITV")
         repository = Mockito.mock(EpgRepository::class.java)
         val settings = Mockito.mock(SettingsRepository::class.java)
-        Mockito.`when`(settings.isInitialized).thenReturn(flowOf(false))
+        Mockito.`when`(settings.isInitialized).thenReturn(startup)
         Mockito.`when`(settings.backendType).thenReturn(backend)
         Mockito.`when`(settings.mirakurunIp).thenReturn(flowOf(""))
         Mockito.`when`(settings.mirakurunPort).thenReturn(flowOf(""))
@@ -259,41 +260,54 @@ class EpgViewModelGenerationRegressionTest {
     @Test
     fun preloadSearchRangeIncludesLastBroadcastDayFourAmBoundary() {
         val fn = EpgViewModel::class.java.getDeclaredMethod(
-            "epgRangeEnd", OffsetDateTime::class.java, String::class.java
+            "epgRangeEnd", OffsetDateTime::class.java
         )
         fn.isAccessible = true
         val nearMidnight = OffsetDateTime.parse("2030-01-01T00:30:00+09:00")
-        val end = fn.invoke(viewModel, nearMidnight, "KONOMITV") as OffsetDateTime
+        val end = fn.invoke(viewModel, nearMidnight) as OffsetDateTime
         assertEquals(nearMidnight.toLocalDate().plusDays(7), end.toLocalDate())
         assertEquals(4, end.hour)
         assertFalse(end.isBefore(nearMidnight.plusDays(7)))
 
         val shortlyAfterFour = OffsetDateTime.parse("2030-01-01T04:30:00+09:00")
-        val second = fn.invoke(viewModel, shortlyAfterFour, "EDCB") as OffsetDateTime
+        val second = fn.invoke(viewModel, shortlyAfterFour) as OffsetDateTime
         assertEquals(shortlyAfterFour.toLocalDate().plusDays(7), second.toLocalDate())
         assertEquals(4, second.hour)
         assertFalse(second.isBefore(shortlyAfterFour.plusDays(7)))
     }
 
+    private fun startScheduledPreload() {
+        val now = OffsetDateTime.now()
+        Mockito.doReturn(kotlinx.coroutines.flow.emptyFlow<Result<List<EpgChannelWrapper>>>())
+            .`when`(repository).getEpgDataStream(
+                Mockito.any(OffsetDateTime::class.java) ?: now,
+                Mockito.any(OffsetDateTime::class.java) ?: now,
+                Mockito.anyString() ?: "GR"
+            )
+        startup.value = true
+        mainDispatcher.scheduler.advanceTimeBy(10_010L)
+        mainDispatcher.scheduler.runCurrent()
+    }
+
     @Test
-    fun explicitPreloadFiltersInvalidTypesWithoutShrinkingValidBroadcastSet() = runBlocking {
+    fun scheduledPreloadIncludesExactlyTheKonomiBroadcastTypes() = runBlocking {
         val now = OffsetDateTime.now()
         Mockito.doReturn(Unit).`when`(repository).fetchAndCacheEpgDataSilently(
             Mockito.any(OffsetDateTime::class.java) ?: now,
             Mockito.any(OffsetDateTime::class.java) ?: now,
             Mockito.anyString() ?: "GR"
         )
-        viewModel.preloadEpgDataForSearch(listOf("GR", "BS", "UNSUPPORTED"))
+        startScheduledPreload()
         val field = EpgViewModel::class.java.getDeclaredField("preloadJob")
         field.isAccessible = true
         withTimeout(10_000L) { (field.get(viewModel) as Job).join() }
         val broadcastTypes = org.mockito.ArgumentCaptor.forClass(String::class.java)
-        Mockito.verify(repository, Mockito.times(2)).fetchAndCacheEpgDataSilently(
+        Mockito.verify(repository, Mockito.times(6)).fetchAndCacheEpgDataSilently(
             Mockito.any(OffsetDateTime::class.java) ?: now,
             Mockito.any(OffsetDateTime::class.java) ?: now,
             broadcastTypes.capture() ?: "GR"
         )
-        assertEquals(listOf("BS", "GR"), broadcastTypes.allValues.sorted())
+        assertEquals(listOf("BS", "BS4K", "CATV", "CS", "GR", "SKY"), broadcastTypes.allValues.sorted())
     }
 
     @Test
@@ -342,7 +356,7 @@ class EpgViewModelGenerationRegressionTest {
             Mockito.anyString() ?: "GR"
         )
         try {
-            viewModel.preloadEpgDataForSearch(listOf("GR"))
+            startScheduledPreload()
             assertTrue("preload child did not start", entered.await(15, TimeUnit.SECONDS))
             val field = EpgViewModel::class.java.getDeclaredField("preloadJob")
             field.isAccessible = true
@@ -531,7 +545,7 @@ class EpgViewModelGenerationRegressionTest {
     fun nonemptyPreviousBroadcastSliceCannotOverwriteNewBroadcastTypeAfterCancellation() = runBlocking {
         val now = OffsetDateTime.now().plusHours(2)
         val old = epgFixture("gr-old", "Previous GR programme", now)
-        val current = epgFixture("bs-current", "Latest BS programme", now)
+        val current = epgFixture("bs-current", "Latest BS programme", now, type = "BS")
         val spy = Mockito.spy(old.programs.single())
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)

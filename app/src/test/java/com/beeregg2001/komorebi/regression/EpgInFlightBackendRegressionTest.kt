@@ -329,26 +329,6 @@ class EpgInFlightBackendRegressionTest {
     }
 
     @Test
-    fun unchangedBackendPublishesAndCachesItsOwnStreamResult() = runBlocking {
-        val f = fixture()
-        try {
-            val result = async(Dispatchers.IO) {
-                f.repo.getEpgDataStream(start, end, "GR").toList()
-            }
-            assertTrue("provider request must start", f.enteredProvider.await(15, TimeUnit.SECONDS))
-            f.releaseProvider.countDown()
-            val emissions = withTimeout(15_000L) { result.await() }
-            assertEquals(1, emissions.size)
-            assertEquals(programs, emissions.single().getOrThrow())
-            assertEquals(programs, memoryCache(f.repo)["KONOMITV_GR"])
-            assertFalse(memoryCache(f.repo).containsKey("EDCB_GR"))
-        } finally {
-            f.releaseProvider.countDown()
-        }
-    }
-
-
-    @Test
     fun memoryCacheIsEmittedBeforeProviderFailureAndRetained() = runBlocking {
         val backend = MutableStateFlow("KONOMITV")
         val settings = Mockito.mock(SettingsRepository::class.java)
@@ -432,6 +412,8 @@ class EpgInFlightBackendRegressionTest {
             assertTrue(f.enteredProvider.await(15, TimeUnit.SECONDS))
             f.releaseProvider.countDown()
             assertEquals(programs, withTimeout(15_000L) { pending.await() }.single().getOrThrow())
+            assertEquals(programs, memoryCache(f.repo)["KONOMITV_GR"])
+            assertFalse(memoryCache(f.repo).containsKey("EDCB_GR"))
             withTimeout(15_000L) {
                 while (marker.get() == null) delay(25)
             }
@@ -558,6 +540,53 @@ class EpgInFlightBackendRegressionTest {
             collector.cancelAndJoin()
             observed.close()
         }
+    }
+
+
+    @Test
+    fun silentPrefetchCannotSuppressForegroundResult() = concurrentDisplay(false)
+
+    @Test
+    fun homeFetchCannotSuppressForegroundResult() = concurrentDisplay(true)
+
+    private fun concurrentDisplay(home: Boolean) = runBlocking {
+        val backend = MutableStateFlow("KONOMITV")
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val settings = Mockito.mock(SettingsRepository::class.java)
+        Mockito.`when`(settings.backendType).thenReturn(backend)
+        val provider = Mockito.mock(DtvProviderProxy::class.java)
+        val calls = java.util.concurrent.atomic.AtomicInteger()
+        val startStr = start.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
+        val endStr = end.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
+        Mockito.doAnswer {
+            if (calls.incrementAndGet() == 1) {
+                entered.countDown()
+                check(release.await(30, TimeUnit.SECONDS))
+            }
+            programs
+        }.`when`(provider).getEpgProgramsForBackend("KONOMITV", startStr, endStr, "GR")
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val dao = Mockito.mock(EpgCacheDao::class.java)
+        val file = File(context.cacheDir, "epg_cache_KONOMITV_GR.json.gz")
+        file.delete()
+        val repo = EpgRepository(context, provider, dao, Gson(), settings)
+        val display = async(Dispatchers.IO) { repo.getEpgDataStream(start, end, "GR").toList() }
+        try {
+            assertTrue(entered.await(30, TimeUnit.SECONDS))
+            if (home) {
+                assertEquals(programs, repo.getHomeEpgDataStream(start, end, "GR").toList().single().getOrThrow())
+            } else {
+                repo.fetchAndCacheEpgDataSilently(start, end, "GR")
+            }
+            assertEquals(2, calls.get())
+            assertEquals(programs, memoryCache(repo)["KONOMITV_GR"])
+        } finally {
+            release.countDown()
+        }
+        val values = withTimeout(30_000L) { display.await() }
+        assertEquals("Same backend, same range, successful foreground response must be delivered", 1, values.size)
+        assertEquals(programs, values.single().getOrThrow())
     }
 
 }

@@ -12,16 +12,8 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.foundation.layout.Box
 import com.beeregg2001.komorebi.ui.main.MainRootState
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.hasAnyDescendant
-import androidx.compose.ui.test.hasClickAction
-import androidx.compose.ui.test.hasScrollAction
-import androidx.compose.ui.test.SemanticsMatcher
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.performScrollToNode
-import androidx.compose.ui.test.performClick
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
@@ -55,9 +47,6 @@ import kotlin.coroutines.intrinsics.COROUTINE_SUSPENDED
 class HomeLauncherHistoryUiRegressionTest {
     @get:Rule val compose = createComposeRule()
     private val store = ViewModelStore()
-    private val verticalScrollMatcher = SemanticsMatcher("vertical LazyColumn") {
-        it.config.contains(SemanticsProperties.VerticalScrollAxisRange)
-    }
     private val owner = object : ViewModelStoreOwner {
         override val viewModelStore = store
     }
@@ -211,11 +200,6 @@ class HomeLauncherHistoryUiRegressionTest {
             }
         }
     }
-
-    private fun historyCard() = compose.onNode(
-        hasClickAction() and hasAnyDescendant(hasText("Owner verified test recording")),
-        useUnmergedTree = true
-    )
 
     @Test
     fun foreignBackendHistoryIsNotRenderedEvenWhenHistoryListStillContainsIt() {

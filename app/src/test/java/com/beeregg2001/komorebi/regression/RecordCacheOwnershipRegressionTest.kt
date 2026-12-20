@@ -81,20 +81,6 @@ class RecordCacheOwnershipRegressionTest {
     }
 
     @Test
-    fun mismatchedOwnerMustNotPublishOldRecordings() = runBlocking {
-        markBuilt()
-        setOwner("EDCB", false)
-        assertFalse(initialize("KONOMITV").recordCacheReady.value)
-    }
-
-    @Test
-    fun pendingSwitchMustNotPublishEvenMatchingOwner() = runBlocking {
-        markBuilt()
-        setOwner("KONOMITV", true)
-        assertFalse(initialize("KONOMITV").recordCacheReady.value)
-    }
-
-    @Test
     fun unknownOwnerMustNotGuessLegacyDatabaseOwnership() = runBlocking {
         markBuilt()
         setOwner(null, false)

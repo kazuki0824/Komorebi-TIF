@@ -357,7 +357,6 @@ class MainRootScreenStateUiRegressionTest {
         assertEquals(model.startTime, model.endTime)
         assertEquals(0.0, model.duration, 0.0)
         assertEquals(0.0, model.recordedVideo.duration, 0.0)
-        assertEquals(0.0, model.recordedVideo.duration, 0.0)
         assertFalse(model.description.contains("previous backend recording"))
     }
 

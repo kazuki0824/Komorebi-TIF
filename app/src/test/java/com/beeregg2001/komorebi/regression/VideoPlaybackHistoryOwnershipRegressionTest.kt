@@ -18,7 +18,7 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34])
 class VideoPlaybackHistoryOwnershipRegressionTest {
     @Test
-    fun edcbRecordingHistoryIsSavedWithExplicitEdcbOwner() = runBlocking {
+    fun recordingHistoryUsesEachSessionsExplicitOwner() = runBlocking {
         val history = Mockito.mock(WatchHistoryRepository::class.java)
         val viewModel = VideoPlayerViewModel(
             Mockito.mock(RecordProvider::class.java), history,
@@ -28,17 +28,6 @@ class VideoPlaybackHistoryOwnershipRegressionTest {
         val recorded = Mockito.mock(RecordedProgram::class.java)
         viewModel.updateWatchHistory(recorded, 32.5, "EDCB")
         Mockito.verify(history, Mockito.timeout(10_000L)).saveWatchHistory(recorded, 32.5, "EDCB")
-    }
-
-    @Test
-    fun konomiRecordingHistoryDoesNotInheritAnOldEdcbOwner() = runBlocking {
-        val history = Mockito.mock(WatchHistoryRepository::class.java)
-        val viewModel = VideoPlayerViewModel(
-            Mockito.mock(RecordProvider::class.java), history,
-            Mockito.mock(SettingsRepository::class.java),
-            Mockito.mock(RecordSyncEngine::class.java)
-        )
-        val recorded = Mockito.mock(RecordedProgram::class.java)
         viewModel.updateWatchHistory(recorded, 12.0, "KONOMITV")
         Mockito.verify(history, Mockito.timeout(10_000L)).saveWatchHistory(recorded, 12.0, "KONOMITV")
     }

@@ -5,11 +5,6 @@ import com.beeregg2001.komorebi.ui.epg.engine.EpgConfig
 import com.beeregg2001.komorebi.ui.epg.engine.EpgState
 import com.beeregg2001.komorebi.ui.theme.MonotonePalette
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.withTimeout
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
-import org.mockito.Mockito
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher

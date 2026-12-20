@@ -105,7 +105,7 @@ class HomeGenreBackendIsolationRegressionTest {
                     emit(Result.success(listOf(EpgChannelWrapper(channel, listOf(program) + extraPrograms))))
                 }
             } else flowOf(Result.success(emptyList<EpgChannelWrapper>()))
-        }.`when`(epg).getEpgDataStream(
+        }.`when`(epg).getHomeEpgDataStream(
             Mockito.any(OffsetDateTime::class.java) ?: OffsetDateTime.now(),
             Mockito.any(OffsetDateTime::class.java) ?: OffsetDateTime.now(),
             Mockito.anyString()
@@ -252,7 +252,7 @@ class HomeGenreBackendIsolationRegressionTest {
             is_watchable = true
         )
         Mockito.doReturn(flowOf(Result.success(listOf(EpgChannelWrapper(ch, listOf(replacement))))))
-            .`when`(epg).getEpgDataStream(
+            .`when`(epg).getHomeEpgDataStream(
                 Mockito.any(OffsetDateTime::class.java) ?: OffsetDateTime.now(),
                 Mockito.any(OffsetDateTime::class.java) ?: OffsetDateTime.now(),
                 Mockito.eq("GR") ?: "GR"

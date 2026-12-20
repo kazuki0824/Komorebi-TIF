@@ -4,7 +4,6 @@ import android.content.Context
 import androidx.room.Room
 import com.beeregg2001.komorebi.data.local.AppDatabase
 import androidx.test.core.app.ApplicationProvider
-import com.beeregg2001.komorebi.data.local.dao.LastChannelDao
 import com.beeregg2001.komorebi.data.local.entity.LastChannelEntity
 import com.beeregg2001.komorebi.data.repository.LastChannelRepository
 import kotlinx.coroutines.flow.first

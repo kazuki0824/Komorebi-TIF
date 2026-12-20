@@ -608,8 +608,14 @@ class RecordSyncBackendTransitionRegressionTest {
         val field = RecordSyncEngine::class.java.getDeclaredField("switchingBackend")
         field.isAccessible = true
         field.setBoolean(secondaryEngine, true)
-        withTimeout(10_000L) { secondaryEngine.syncAllRecords() }
-        Mockito.verifyNoInteractions(repoMock)
+        val lock = RecordSyncEngine::class.java.getDeclaredField("syncMutex")
+            .apply { isAccessible = true }.get(secondaryEngine) as kotlinx.coroutines.sync.Mutex
+        lock.lock()
+        try {
+            // A switch already in progress must return before waiting for the writer.
+            withTimeout(10_000L) { secondaryEngine.syncAllRecords() }
+            Mockito.verifyNoInteractions(repoMock)
+        } finally { lock.unlock() }
     }
 
     /** Invokes the actual private epoch-gated completion path in production. */

@@ -4,9 +4,6 @@ import androidx.room.Room
 import com.beeregg2001.komorebi.data.local.AppDatabase
 import androidx.test.core.app.ApplicationProvider
 import android.content.Context
-import com.beeregg2001.komorebi.data.local.dao.BackendWatchHistoryDao
-import com.beeregg2001.komorebi.data.local.dao.EpgCacheDao
-import com.beeregg2001.komorebi.data.local.dao.WatchHistoryDao
 import com.beeregg2001.komorebi.data.local.entity.BackendWatchHistoryEntity
 import com.beeregg2001.komorebi.data.local.entity.EpgCacheEntity
 import com.beeregg2001.komorebi.data.local.entity.WatchHistoryEntity

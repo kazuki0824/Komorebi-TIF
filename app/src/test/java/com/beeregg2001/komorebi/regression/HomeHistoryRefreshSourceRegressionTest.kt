@@ -86,7 +86,7 @@ class HomeHistoryRefreshSourceRegressionTest {
             }
         })
         val epg = Mockito.mock(EpgRepository::class.java, Answer { call ->
-            if (call.method.name == "getEpgDataStream")
+            if (call.method.name == "getHomeEpgDataStream")
                 flowOf(Result.success(emptyList<EpgChannelWrapper>()))
             else Answers.RETURNS_DEFAULTS.answer(call)
         })
@@ -189,7 +189,7 @@ class HomeHistoryRefreshSourceRegressionTest {
             )
             Mockito.doReturn(listOf(sampleHistory())).`when`(api).getWatchHistory()
             val epg = Mockito.mock(EpgRepository::class.java, Answer { call ->
-                if (call.method.name == "getEpgDataStream")
+                if (call.method.name == "getHomeEpgDataStream")
                     flowOf(Result.success(emptyList<EpgChannelWrapper>()))
                 else Answers.RETURNS_DEFAULTS.answer(call)
             })

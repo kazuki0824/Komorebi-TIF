@@ -9,13 +9,12 @@ internal fun epgFixture(
     id: String,
     title: String,
     start: OffsetDateTime,
-    channelName: String = id,
     type: String = "GR"
 ): EpgChannelWrapper {
     val channel = EpgChannel(
         id = id, display_channel_id = id, network_id = 1, service_id = 1,
         transport_stream_id = 1, remocon_id = 1, channel_number = "101",
-        type = type, name = channelName, jikkyo_force = null, is_subchannel = false,
+        type = type, name = id, jikkyo_force = null, is_subchannel = false,
         is_radiochannel = false, is_watchable = true
     )
     val program = EpgProgram(

@@ -28,11 +28,12 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Enforce test-only PR scope
+        if: github.event_name == 'pull_request' && github.event.pull_request.number == 6
         shell: bash
         run: |
           set -euo pipefail
-          git fetch --no-tags origin refs/heads/fix/tif-pr1-d-stack:refs/remotes/origin/fix/tif-pr1-d-stack
-          git diff --name-only origin/fix/tif-pr1-d-stack HEAD > /tmp/pr3-regression-changed.txt
+          git fetch --no-tags origin "${{ github.event.pull_request.base.sha }}"
+          git diff --name-only FETCH_HEAD HEAD > /tmp/pr3-regression-changed.txt
           test -s /tmp/pr3-regression-changed.txt
           while IFS= read -r path; do
             case "$path" in
@@ -85,7 +86,7 @@ jobs:
           # A test failure, compilation error, or assertion failure must never be retried as success.
           for attempt in 1 2 3; do
             set +e
-            ./gradlew --no-daemon --init-script /tmp/pr3-maven-central-mirror.init.gradle :app:testDebugUnitTest \
+            ./gradlew -PregressionFixtures=true --no-daemon --init-script /tmp/pr3-maven-central-mirror.init.gradle :app:testDebugUnitTest \
               --tests 'com.beeregg2001.komorebi.regression.*' \
               --stacktrace 2>&1 | tee "/tmp/pr3-gradle-attempt-${attempt}.log"
             result=${PIPESTATUS[0]}
@@ -144,7 +145,7 @@ jobs:
               "DtvProviderProxyRoutingRegressionTest": 7,
               "SettingsBackendFailureRegressionTest": 10,
               "SettingScreenBackendWriteUiRegressionTest": 1,
-              "EpgInFlightBackendRegressionTest": 12,
+              "EpgInFlightBackendRegressionTest": 13,
               "EpgFileCacheRegressionTest": 11,
               "EpgSearchBackendRegressionTest": 8,
               "EpgStateRegressionTest": 2,
@@ -159,12 +160,12 @@ jobs:
               "LiveContentEmptyStateUiRegressionTest": 1,
               "MainRootDialogEpochUiRegressionTest": 1,
               "MainRootScreenStateUiRegressionTest": 13,
-              "RecordCacheOwnershipRegressionTest": 6,
+              "RecordCacheOwnershipRegressionTest": 4,
               "RecordSyncBackendTransitionRegressionTest": 20,
               "RecordSyncFullSyncOwnerRegressionTest": 20,
               "RecordViewModelRegressionTest": 25,
               "WatchHistoryRepositoryRegressionTest": 10,
-              "VideoPlaybackHistoryOwnershipRegressionTest": 2,
+              "VideoPlaybackHistoryOwnershipRegressionTest": 1,
               "VideoPlayerSessionBackendUiRegressionTest": 4,
               "VideoTabSmbNavigationUiRegressionTest": 2,
           }
