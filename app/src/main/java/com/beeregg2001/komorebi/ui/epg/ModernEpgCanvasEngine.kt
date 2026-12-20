@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.tv.material3.*
 import coil.compose.rememberAsyncImagePainter
+import com.beeregg2001.komorebi.common.LiveChannelCategories
 import com.beeregg2001.komorebi.data.model.EpgProgram
 import com.beeregg2001.komorebi.data.model.ReserveItem
 import com.beeregg2001.komorebi.ui.epg.engine.*
@@ -107,10 +108,18 @@ fun ModernEpgCanvasEngine_Smooth(
     val clockPainter = rememberVectorPainter(Icons.Default.Schedule)
     val reserveMap = remember(reserves) { reserves.associateBy { it.program.id } }
 
-    val visibleTabs = remember(availableTypes) {
-        val all =
-            listOf("地デジ" to "GR", "BS" to "BS", "CS" to "CS", "BS4K" to "BS4K", "SKY" to "SKY")
-        if (availableTypes.isEmpty()) all else all.filter { it.second in availableTypes }
+    val confirmedBackend by settingsViewModel.confirmedBackendType.collectAsState(initial = null)
+    val visibleTabs = remember(availableTypes, confirmedBackend) {
+        LiveChannelCategories.epgTypes(confirmedBackend).filter { type ->
+            if (availableTypes.isEmpty()) type != "CATV" else type in availableTypes
+        }.map { type ->
+            val label = when (type) {
+                "GR" -> "地デジ"
+                "TV" -> "その他"
+                else -> type
+            }
+            label to type
+        }
     }
     val subTabFocusRequesters =
         remember(visibleTabs.size) { List(visibleTabs.size) { FocusRequester() } }
@@ -237,6 +246,11 @@ fun ModernEpgCanvasEngine_Smooth(
 
                 delay(100)
                 isJumping = false
+            } else {
+                // Loading/Errorでは旧backendを描画・選択させない。
+                lastLoadedType = null
+                hasRenderedFirstFrame = false
+                epgState.clearData()
             }
         }
 
@@ -452,11 +466,28 @@ fun ModernEpgCanvasEngine_Smooth(
                             })
                 }
 
-                if (uiState is EpgUiState.Loading || epgState.isCalculating || (!hasRenderedFirstFrame && !isJumping)) {
+                if (uiState is EpgUiState.Success && uiState.data.isEmpty()) {
+                    Box(
+                        Modifier.fillMaxSize().background(colors.background),
+                        contentAlignment = Alignment.Center
+                    ) { Text("番組表がありません", color = colors.textPrimary) }
+                } else if (uiState is EpgUiState.Error) {
+                    Box(Modifier.fillMaxSize().background(colors.background), contentAlignment = Alignment.Center) {
+                        Text(
+                            if (uiState.message.contains("READ_TV_LISTINGS"))
+                                "TV番組一覧の権限がありません。Komorebiの設定から「TV番組一覧の権限設定」を開き、許可してください。"
+                            else "番組表を取得できません",
+                            color = colors.textPrimary
+                        )
+                    }
+                } else if (uiState is EpgUiState.Loading || epgState.isCalculating ||
+                    (uiState is EpgUiState.Success && !hasRenderedFirstFrame && !isJumping)) {
                     Box(
                         Modifier
                             .fillMaxSize()
-                            .background(colors.background.copy(alpha = 0.5f)),
+                            // backend切替時に旧Canvasの描画内容が透過して見えないようにする。
+                            .background(if (uiState is EpgUiState.Loading) colors.background
+                                else colors.background.copy(alpha = 0.5f)),
                         contentAlignment = Alignment.Center
                     ) { CircularProgressIndicator(color = colors.textPrimary) }
                 }

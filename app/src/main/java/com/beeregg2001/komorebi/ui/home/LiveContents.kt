@@ -28,6 +28,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Whatshot
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.*
+import androidx.compose.ui.platform.LocalContext
+import android.content.pm.PackageManager
+import com.beeregg2001.komorebi.data.repository.tif.TifInput
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
@@ -85,6 +88,8 @@ fun LiveContent(
     settingsViewModel: SettingsViewModel = hiltViewModel()
 ) {
     val liveRows by channelViewModel.liveRows.collectAsState()
+    val isChannelLoading by channelViewModel.isLoading.collectAsState()
+    val context = LocalContext.current
     val listState = rememberLazyListState()
 
     val rowStates = remember { mutableStateMapOf<String, LazyListState>() }
@@ -206,7 +211,26 @@ fun LiveContent(
     Box(modifier = Modifier.fillMaxSize()) {
         if (liveRows.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = colors.textPrimary.copy(alpha = 0.5f))
+                if (isChannelLoading) {
+                    CircularProgressIndicator(color = colors.textPrimary.copy(alpha = 0.5f))
+                } else {
+                    val message = if (backendType != TifInput.BACKEND_TYPE) {
+                        "表示できるチャンネルがありません。"
+                    } else {
+                        val inputs = TifInput.inputs(context)
+                        when {
+                            inputs.isEmpty() ->
+                                "TV入力がありません。端末のTV入力設定から登録してください。"
+                            inputs.any { !it.isPassthroughInput } &&
+                                context.checkSelfPermission(TifInput.READ_LISTINGS_PERMISSION) !=
+                                    PackageManager.PERMISSION_GRANTED ->
+                                "TV番組一覧の権限がありません。Komorebiの設定からAndroidのアプリ設定を開いて許可してください。"
+                            else ->
+                                "表示できるチャンネルがありません。端末のTV入力設定からスキャンしてください。"
+                        }
+                    }
+                    Text(message, color = colors.textPrimary)
+                }
             }
         } else {
             // ★ 修正: フルスクリーン再生中に上下左右をCancelする指定を削除した。
@@ -333,14 +357,14 @@ fun HeroDashboard(
     val following = uiState.channel.programFollowing
     val isHot = (uiState.jikkyoForce ?: 0) > 500
 
-    // ★ 修正: EDCB等で取得を成功させるため displayChannelId を使用する
+    val logoId = TifInput.logoId(uiState.channel.id, uiState.channel.displayChannelId)
     // ★ 最適化: 共有キャッシュから同期的に初期値を取得(チラつき・再解決の防止)
     var logoUrl by remember(uiState.channel.id) {
-        mutableStateOf(ChannelLogoUrlCache.peek(uiState.channel.displayChannelId) ?: "")
+        mutableStateOf(ChannelLogoUrlCache.peek(logoId) ?: "")
     }
     LaunchedEffect(uiState.channel.id) {
         if (logoUrl.isEmpty()) {
-            logoUrl = channelViewModel.getChannelLogoUrl(uiState.channel.displayChannelId)
+            logoUrl = channelViewModel.getChannelLogoUrl(logoId)
         }
     }
 
@@ -575,14 +599,14 @@ fun CompactChannelCard(
         label = "cardScale"
     )
 
-    // ★ 修正: EDCB等で取得を成功させるため displayChannelId を使用する
+    val logoId = TifInput.logoId(uiState.channel.id, uiState.channel.displayChannelId)
     // ★ 最適化: 共有キャッシュから同期的に初期値を取得(チラつき・再解決の防止)
     var logoUrl by remember(uiState.channel.id) {
-        mutableStateOf(ChannelLogoUrlCache.peek(uiState.channel.displayChannelId) ?: "")
+        mutableStateOf(ChannelLogoUrlCache.peek(logoId) ?: "")
     }
     LaunchedEffect(uiState.channel.id) {
         if (logoUrl.isEmpty()) {
-            logoUrl = channelViewModel.getChannelLogoUrl(uiState.channel.displayChannelId)
+            logoUrl = channelViewModel.getChannelLogoUrl(logoId)
         }
     }
 
