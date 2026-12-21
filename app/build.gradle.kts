@@ -8,13 +8,18 @@ plugins {
     alias(libs.plugins.baselineprofile)
 }
 
+// Enable only for the regression suite, never for a normal debug APK.
+val regressionFixtures = providers.gradleProperty("regressionFixtures").orNull == "true"
+// Test-only x86_64 APK for connected integration; normal builds remain ARM.
+val integrationEmulator = providers.gradleProperty("integrationEmulator").orNull == "true"
+
 android {
     namespace = "com.beeregg2001.komorebi"
     compileSdk = 35
 
     splits {
         abi {
-            isEnable = true
+            isEnable = !integrationEmulator
             reset()
             include("armeabi-v7a", "arm64-v8a")
             // ★ true にすると、分割版(25MB)と、Universal版(50MB)の両方を出力してくれます！
@@ -41,7 +46,7 @@ android {
         ndk {
             // 低スペック端末(Android TV等)で一般的なアーキテクチャに限定してビルド時間を短縮
             // 実機が 64bit なら arm64-v8a、32bit なら armeabi-v7a です
-            abiFilters.addAll(listOf("armeabi-v7a", "arm64-v8a"))
+            abiFilters.addAll(if (integrationEmulator) listOf("x86_64") else listOf("armeabi-v7a", "arm64-v8a"))
         }
     }
 
@@ -69,6 +74,26 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
         // java.time などの Java 8+ API を Android 7.0(API 24)以降で利用する。
         isCoreLibraryDesugaringEnabled = true
+    }
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+        // Robolectric resolves its SDK JAR at test runtime, outside Gradle's
+        // repository resolution. Avoid Maven Central's shared-runner 429s.
+        unitTests.all {
+            // The normal-memory orphan deletion scenario also requires more than two CPUs.
+            if (regressionFixtures) it.jvmArgs("-XX:ActiveProcessorCount=4")
+            it.systemProperty(
+                "robolectric.dependency.repo.url",
+                "https://maven-central.storage-download.googleapis.com/maven2/"
+            )
+            it.systemProperty("robolectric.dependency.repo.id", "google-maven-central-mirror")
+        }
+    }
+    if (regressionFixtures || integrationEmulator) {
+        sourceSets.getByName("debug").res.srcDir("src/test/fixtures/debug-res")
+    }
+    if (integrationEmulator) {
+        sourceSets.getByName("androidTest").java.srcDir("src/test/fixtures/connected")
     }
     buildFeatures {
         compose = true
@@ -123,6 +148,21 @@ ksp {
 
 dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
+
+    if (integrationEmulator) {
+        androidTestImplementation("androidx.test:runner:1.6.2")
+        androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    }
+
+    // PR #3 regression suite (local JVM; no device required).
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.16.1")
+    testImplementation("org.mockito:mockito-core:5.12.0")
+    // Robolectric-hosted Compose semantics regression tests.
+    testImplementation("androidx.compose.ui:ui-test-junit4")
+    if (regressionFixtures) debugImplementation("androidx.compose.ui:ui-test-manifest")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
+    testImplementation("androidx.test:core:1.6.1")
 
     // 1. Compose BOM を最新に近いバージョンに更新 (ここが最重要)
     // 2023.10.01 だと Tv-Foundation 1.0.0-alpha11 と互換性がありません
