@@ -10,6 +10,8 @@ plugins {
 
 // Enable only for the regression suite, never for a normal debug APK.
 val regressionFixtures = providers.gradleProperty("regressionFixtures").orNull == "true"
+// Test-only x86_64 APK for connected integration; normal builds remain ARM.
+val integrationEmulator = providers.gradleProperty("integrationEmulator").orNull == "true"
 
 android {
     namespace = "com.beeregg2001.komorebi"
@@ -17,7 +19,7 @@ android {
 
     splits {
         abi {
-            isEnable = true
+            isEnable = !integrationEmulator
             reset()
             include("armeabi-v7a", "arm64-v8a")
             // ★ true にすると、分割版(25MB)と、Universal版(50MB)の両方を出力してくれます！
@@ -44,7 +46,7 @@ android {
         ndk {
             // 低スペック端末(Android TV等)で一般的なアーキテクチャに限定してビルド時間を短縮
             // 実機が 64bit なら arm64-v8a、32bit なら armeabi-v7a です
-            abiFilters.addAll(listOf("armeabi-v7a", "arm64-v8a"))
+            abiFilters.addAll(if (integrationEmulator) listOf("x86_64") else listOf("armeabi-v7a", "arm64-v8a"))
         }
     }
 
@@ -87,8 +89,11 @@ android {
             it.systemProperty("robolectric.dependency.repo.id", "google-maven-central-mirror")
         }
     }
-    if (regressionFixtures) {
+    if (regressionFixtures || integrationEmulator) {
         sourceSets.getByName("debug").res.srcDir("src/test/fixtures/debug-res")
+    }
+    if (integrationEmulator) {
+        sourceSets.getByName("androidTest").java.srcDir("src/test/fixtures/connected")
     }
     buildFeatures {
         compose = true
@@ -143,6 +148,11 @@ ksp {
 
 dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
+
+    if (integrationEmulator) {
+        androidTestImplementation("androidx.test:runner:1.6.2")
+        androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    }
 
     // PR #3 regression suite (local JVM; no device required).
     testImplementation("junit:junit:4.13.2")

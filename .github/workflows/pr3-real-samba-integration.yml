@@ -1,0 +1,101 @@
+name: PR3 Real Samba Integration
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/pr3-real-samba-integration.yml'
+      - 'app/**'
+      - 'gradle/**'
+      - 'gradlew'
+      - 'build.gradle.kts'
+      - 'settings.gradle.kts'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  signed-smb:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Start authenticated Samba fixture (loopback only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y samba smbclient
+          sudo systemctl stop smbd nmbd || true
+          sudo useradd --no-create-home --shell /usr/sbin/nologin komorebi_ci
+          sudo install -d -m 755 /srv/komorebi-ci
+          python3 -c 'open("/tmp/komorebi-ci-sample.ts","wb").write(bytes(i % 251 for i in range(188*16)))'
+          sudo install -m 644 /tmp/komorebi-ci-sample.ts /srv/komorebi-ci/sample.ts
+          sudo tee /etc/samba/smb.conf >/dev/null <<'CONF'
+          [global]
+          server role = standalone server
+          interfaces = 127.0.0.1
+          bind interfaces only = yes
+          smb ports = 1445
+          server min protocol = SMB2_02
+          server signing = mandatory
+          map to guest = Never
+          [fixture]
+          path = /srv/komorebi-ci
+          read only = yes
+          guest ok = no
+          valid users = komorebi_ci
+          CONF
+          printf '%s\n%s\n' fixture-only-password fixture-only-password | sudo smbpasswd -a -s komorebi_ci
+          sudo testparm -s
+          sudo systemctl start smbd
+          smbclient //127.0.0.1/fixture -p 1445 -U 'komorebi_ci%fixture-only-password' --client-protection=sign -c 'get sample.ts /tmp/samba-control.ts'
+          cmp /tmp/samba-control.ts /tmp/komorebi-ci-sample.ts
+      - name: Prepare Android SDK
+        run: |
+          yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || test "${PIPESTATUS[1]:-0}" -eq 0
+          "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-35" "build-tools;35.0.0" "cmake;3.30.5"
+          chmod +x ./gradlew
+      - name: Run actual Android client against Samba
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          script: ./gradlew -PintegrationEmulator=true :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.beeregg2001.komorebi.integration.RealSambaIntegrationTest --stacktrace
+      - name: Check connected JUnit result
+        run: |
+          python3 - <<'PY'
+          import glob
+          import xml.etree.ElementTree as ET
+          cases = [case for path in glob.glob("app/build/outputs/androidTest-results/connected/**/*.xml", recursive=True)
+                   for case in ET.parse(path).getroot().iter("testcase")]
+          assert len(cases) == 1 and cases[0].get("name") == "signedSmbReadAndSeek", cases
+          assert not any(cases[0].find(tag) is not None for tag in ("failure", "error", "skipped"))
+          PY
+      - name: Upload connected results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pr3-real-samba-junit
+          path: |
+            app/build/outputs/androidTest-results/connected/**
+            app/build/reports/androidTests/connected/**
+          if-no-files-found: warn
