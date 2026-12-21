@@ -47,6 +47,10 @@ jobs:
           sudo install -d -m 755 /srv/komorebi-ci
           python3 -c 'open("/tmp/komorebi-ci-sample.ts","wb").write(bytes(i % 251 for i in range(188*16)))'
           sudo install -m 644 /tmp/komorebi-ci-sample.ts /srv/komorebi-ci/sample.ts
+          sudo install -d -m 755 /srv/komorebi-ci/child
+          sudo install -m 644 /tmp/komorebi-ci-sample.ts /srv/komorebi-ci/child/nested.ts
+          printf 'not video\n' | sudo tee /srv/komorebi-ci/ignore.txt >/dev/null
+          printf 'not video\n' | sudo tee /srv/komorebi-ci/child/ignore.txt >/dev/null
           sudo tee /etc/samba/smb.conf >/dev/null <<'CONF'
           [global]
           server role = standalone server
@@ -87,8 +91,8 @@ jobs:
           import xml.etree.ElementTree as ET
           cases = [case for path in glob.glob("app/build/outputs/androidTest-results/connected/**/*.xml", recursive=True)
                    for case in ET.parse(path).getroot().iter("testcase")]
-          assert len(cases) == 1 and cases[0].get("name") == "signedSmbReadAndSeek", cases
-          assert not any(cases[0].find(tag) is not None for tag in ("failure", "error", "skipped"))
+          assert len(cases) == 2 and {c.get("name") for c in cases} == {"signedSmbReadAndSeek", "signedSmbDirectoryAndChild"}, cases
+          assert not any(c.find(tag) is not None for c in cases for tag in ("failure", "error", "skipped"))
           PY
       - name: Upload connected results
         if: always()
