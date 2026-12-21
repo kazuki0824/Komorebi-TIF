@@ -4,6 +4,12 @@ import androidx.lifecycle.viewModelScope
 import com.beeregg2001.komorebi.data.SettingsRepository
 import com.beeregg2001.komorebi.data.model.ChannelApiResponse
 import com.beeregg2001.komorebi.data.model.Channel
+import com.beeregg2001.komorebi.data.model.BackendConfig
+import com.beeregg2001.komorebi.data.model.StreamEncoding
+import com.beeregg2001.komorebi.data.model.StreamQuality
+import com.beeregg2001.komorebi.data.model.StreamSource
+import com.beeregg2001.komorebi.ui.live.LivePlayerViewModel
+import com.beeregg2001.komorebi.util.TsReadExDataSourceFactory
 import com.beeregg2001.komorebi.data.model.RecordedProgram
 import com.beeregg2001.komorebi.data.model.RecordedVideo
 import com.beeregg2001.komorebi.data.local.entity.WatchHistoryEntity
@@ -202,31 +208,51 @@ class ChannelViewModelRegressionTest {
 
     @Test
     fun fetchedChannelRetainsOriginalTransportStreamIdWithoutReconstructingIdentity() = runBlocking {
-        val live = Mockito.mock(LiveProvider::class.java)
-        val input = com.beeregg2001.komorebi.data.model.Channel(
-            id = "edcb:network:service", displayChannelId = "101",
+        val input = Channel(
+            id = "edcb_1234_4660_5678", displayChannelId = "101",
             name = "Transport stream fixture", channelNumber = "101",
             networkId = 1234L, serviceId = 5678L, transportStreamId = 0x1234L,
             type = "GR", isWatchable = true, isDisplay = true,
             programPresent = null, programFollowing = null, remocon_Id = 1
         )
-        Mockito.doReturn(ChannelApiResponse(terrestrial = listOf(input)))
-            .`when`(live).getChannels()
-        val vm = viewModel(live, MutableStateFlow("EDCB"))
-        try {
-            vm.stopPolling()
-            vm.fetchChannels(force = true)
-            val channel = withTimeout(10_000L) {
-                vm.groupedChannels.first { it["GR"]?.isNotEmpty() == true }
-                    .getValue("GR").single()
+        // ネイティブ再生を起動せず、製品の再生URL生成処理に取得後の局情報を渡す。
+        val player = Mockito.mock(LivePlayerViewModel::class.java)
+        val factory = Mockito.mock(TsReadExDataSourceFactory::class.java)
+        val buildUrl = LivePlayerViewModel::class.java.getDeclaredMethod(
+            "buildStreamUrl", Channel::class.java, StreamSource::class.java,
+            StreamQuality::class.java, StreamEncoding::class.java,
+            BackendConfig::class.java, TsReadExDataSourceFactory::class.java, Map::class.java
+        ).apply { isAccessible = true }
+
+        // EDCB形式のIDと、別バックエンドの局情報からEDCB直接再生する経路を区別する。
+        for ((backend, original) in listOf(
+            "EDCB" to input,
+            "KONOMITV" to input.copy(id = "NID1234-SID5678", displayChannelId = "gr101")
+        )) {
+            val live = Mockito.mock(LiveProvider::class.java)
+            Mockito.doReturn(ChannelApiResponse(terrestrial = listOf(original)))
+                .`when`(live).getChannels()
+            val vm = viewModel(live, MutableStateFlow(backend))
+            try {
+                vm.stopPolling()
+                vm.fetchChannels(force = true)
+                val channel = withTimeout(10_000L) {
+                    vm.groupedChannels.first { it["GR"]?.isNotEmpty() == true }.getValue("GR").single()
+                }
+                assertEquals(original.id, channel.id)
+                assertEquals(0x1234L, channel.transportStreamId)
+                assertEquals(1234L, channel.networkId)
+                assertEquals(5678L, channel.serviceId)
+                assertEquals(
+                    "edcb://127.0.0.1:4510/live?onid=1234&tsid=4660&sid=5678",
+                    buildUrl.invoke(player, channel, StreamSource.EDCB,
+                        StreamQuality("原画質", "original", true), StreamEncoding.fromValue("h264"),
+                        BackendConfig.Edcb("127.0.0.1", "4510"), factory, emptyMap<String, String>())
+                )
+            } finally {
+                vm.stopPolling()
+                vm.viewModelScope.cancel()
             }
-            assertEquals("edcb:network:service", channel.id)
-            assertEquals(0x1234L, channel.transportStreamId)
-            assertEquals(1234L, channel.networkId)
-            assertEquals(5678L, channel.serviceId)
-        } finally {
-            vm.stopPolling()
-            vm.viewModelScope.cancel()
         }
     }
 

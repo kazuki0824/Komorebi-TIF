@@ -181,6 +181,14 @@ class RecordSyncFullSyncOwnerRegressionTest {
             assertSame("smartSync must not replace active dictionaryJob", existingJob, dictionary.get(sync))
             assertTrue(existingJob.isActive)
             Mockito.verify(provider).getRecordedPrograms(1)
+            // 差分同期で新規録画を追加しても、既存の録画と現在の取得元は維持する。
+            val dao = db.recordedProgramDao()
+            assertEquals(setOf(44, 77), dao.getAllIds().toSet())
+            assertEquals("latest recorded", dao.getByIds(listOf(77)).single().title)
+            assertEquals(existing().title, dao.getByIds(listOf(44)).single().title)
+            assertTrue(sync.recordCacheReady.value)
+            assertEquals("EDCB", prefs().getString("backend", null))
+            assertFalse(prefs().getBoolean("pending", true))
         } finally {
             existingJob.cancel()
         }
